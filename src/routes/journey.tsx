@@ -31,6 +31,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useSahay } from "@/lib/sahay/context";
 import {
+  getInstantPuneSuggestions,
   isWithinPune,
   planSafeRoutes,
   searchPlacesDetailed,
@@ -320,16 +321,22 @@ function Planner({
       setFromHits([]);
       return;
     }
+    const instant = getInstantPuneSuggestions(q);
+    if (instant.length > 0) {
+      setFromHits(instant.slice(0, 4));
+    }
     let cancelled = false;
     const id = window.setTimeout(() => {
       void searchPlacesDetailed({ data: { query: q } })
         .then((res) => {
-          if (!cancelled) setFromHits(res.hits.slice(0, 4));
+          if (!cancelled && res.hits.length > 0) {
+            setFromHits(res.hits.slice(0, 4));
+          }
         })
         .catch(() => {
-          if (!cancelled) setFromHits([]);
+          if (!cancelled && instant.length === 0) setFromHits([]);
         });
-    }, 350);
+    }, 250);
     return () => {
       cancelled = true;
       window.clearTimeout(id);
@@ -342,16 +349,22 @@ function Planner({
       setToHits([]);
       return;
     }
+    const instant = getInstantPuneSuggestions(q);
+    if (instant.length > 0) {
+      setToHits(instant.slice(0, 4));
+    }
     let cancelled = false;
     const id = window.setTimeout(() => {
       void searchPlacesDetailed({ data: { query: q } })
         .then((res) => {
-          if (!cancelled) setToHits(res.hits.slice(0, 4));
+          if (!cancelled && res.hits.length > 0) {
+            setToHits(res.hits.slice(0, 4));
+          }
         })
         .catch(() => {
-          if (!cancelled) setToHits([]);
+          if (!cancelled && instant.length === 0) setToHits([]);
         });
-    }, 350);
+    }, 250);
     return () => {
       cancelled = true;
       window.clearTimeout(id);

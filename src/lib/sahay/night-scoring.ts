@@ -444,8 +444,13 @@ export function calculateNightActivityScore(
   }
 
   // 1. Open Activity Places (Commercial venues: shops, food, dining)
+  // Give partial credit (0.4) for mapped commercial venues with unknown hours so OSM gaps don't zero out real corridors
+  const unknownCommercialCount = placesAlongRoute.filter(
+    (p) => p.category === "shop_food" && p.openingStatus === "unknown",
+  ).length;
   const commercialCount = analysis.totalOpenCommercial;
-  const activityScoreRatio = Math.min(1, commercialCount / 5);
+  const effectiveCommercial = commercialCount + unknownCommercialCount * 0.4;
+  const activityScoreRatio = Math.min(1, effectiveCommercial / 5);
   const activityScore = Math.round(activityScoreRatio * weights.openActivityPlaces);
   factors.push({
     id: "activity_places",
@@ -453,11 +458,20 @@ export function calculateNightActivityScore(
     score: activityScore,
     maxScore: weights.openActivityPlaces,
     description: "Mapped shops, eateries, and commercial venues listed open at your passing time.",
-    evidence: `${commercialCount} open commercial venue${commercialCount === 1 ? "" : "s"} listed along the corridor.`,
+    evidence: `${commercialCount} open commercial venue${commercialCount === 1 ? "" : "s"} listed along the corridor${unknownCommercialCount > 0 ? ` (${unknownCommercialCount} with unmapped hours)` : ""}.`,
   });
 
   // 2. Open Help Points
-  const helpRatio = Math.min(1, analysis.totalOpenHelpPoints / 2);
+  const unknownHelpCount = placesAlongRoute.filter(
+    (p) =>
+      (p.category === "hospital" ||
+        p.category === "police" ||
+        p.category === "pharmacy_medical" ||
+        p.category === "fuel_cng") &&
+      p.openingStatus === "unknown",
+  ).length;
+  const effectiveHelp = analysis.totalOpenHelpPoints + unknownHelpCount * 0.4;
+  const helpRatio = Math.min(1, effectiveHelp / 2);
   const helpScore = Math.round(helpRatio * weights.openHelpPoints);
   factors.push({
     id: "help_points",
@@ -468,7 +482,9 @@ export function calculateNightActivityScore(
     evidence:
       analysis.totalOpenHelpPoints > 0
         ? `${analysis.totalOpenHelpPoints} open help point(s) (${analysis.helpPointTypesPresent.join(", ")}).`
-        : "No confirmed open help points mapped along this corridor.",
+        : unknownHelpCount > 0
+          ? `${unknownHelpCount} mapped help point(s) with unmapped hours along this corridor.`
+          : "No confirmed open help points mapped along this corridor.",
   });
 
   // 3. Main Road Coverage
@@ -486,7 +502,10 @@ export function calculateNightActivityScore(
   const transportOpen = placesAlongRoute.filter(
     (p) => p.category === "transport" && p.openingStatus === "open",
   ).length;
-  const transportScoreRatio = Math.min(1, transportOpen / 2);
+  const transportUnknown = placesAlongRoute.filter(
+    (p) => p.category === "transport" && p.openingStatus === "unknown",
+  ).length;
+  const transportScoreRatio = Math.min(1, (transportOpen + transportUnknown * 0.4) / 2);
   const transportScore = Math.round(transportScoreRatio * weights.openTransport);
   factors.push({
     id: "transport",
@@ -511,8 +530,8 @@ export function calculateNightActivityScore(
         : "No route-associated POIs mapped; gap distribution cannot be verified from POI telemetry.",
   });
 
-  // 6. Fewer Turns
-  const turnRatio = Math.max(0, 1 - Math.max(0, analysis.meaningfulTurnsCount - 4) / 8);
+  // 6. Fewer Turns (scaled smoothly so longer routes aren't unfairly zeroed out)
+  const turnRatio = Math.max(0.15, Math.min(1, 1 - Math.max(0, analysis.meaningfulTurnsCount - 4) / 20));
   const turnScore = Math.round(turnRatio * weights.fewerTurns);
   factors.push({
     id: "turns",
