@@ -5,6 +5,7 @@ import type {
   DeviceStatus,
   EmergencyContact,
   EmergencyEvent,
+  GlobalSosIncident,
   Journey,
   PendingCheckIn,
   PhoneLocation,
@@ -33,6 +34,8 @@ export interface ProfileRecord {
   settings: AppSettings;
   journey: Journey | null;
   pendingCheckIn: PendingCheckIn | null;
+  globalSos?: GlobalSosIncident | null;
+  processedHardwareSosKeys?: string[];
 }
 
 export interface ProfileLibrary {
@@ -135,18 +138,26 @@ export function viewFromLibrary(library: ProfileLibrary): SahayState {
       settings,
       journey: null,
       pendingCheckIn: null,
+      globalSos: null,
+      processedHardwareSosKeys: [],
       currentRisk: riskFromState({ device, location, journey: null, settings }),
     };
   }
-  const device = {
+  const device: DeviceStatus = {
     ...freshDevice(active.profile.id),
     ...active.device,
     userId: active.profile.id,
-    simulationMode: true as const,
+    simulationMode:
+      typeof active.device.simulationMode === "boolean"
+        ? active.device.simulationMode
+        : true,
     sensor: {
       ...freshDevice(active.profile.id).sensor,
       ...active.device.sensor,
-      simulated: true as const,
+      simulated:
+        typeof active.device.sensor?.simulated === "boolean"
+          ? active.device.sensor.simulated
+          : true,
     },
   };
   const location = { ...blankLocation(), ...active.location };
@@ -175,6 +186,10 @@ export function viewFromLibrary(library: ProfileLibrary): SahayState {
     settings,
     journey,
     pendingCheckIn: active.pendingCheckIn ? { ...active.pendingCheckIn } : null,
+    globalSos: active.globalSos ? { ...active.globalSos } : null,
+    processedHardwareSosKeys: Array.isArray(active.processedHardwareSosKeys)
+      ? [...active.processedHardwareSosKeys]
+      : [],
     currentRisk: {
       score: 8,
       level: "low",
@@ -206,13 +221,17 @@ export function saveActiveSession(
     notifications: session.notifications
       .filter((item) => item.userId === profile.id)
       .map((item) => ({ ...item })),
-    device: { ...session.device, userId: profile.id, simulationMode: true },
+    device: { ...session.device, userId: profile.id },
     location: { ...session.location },
     settings: { ...session.settings },
     journey: session.journey ? { ...session.journey, userId: profile.id } : null,
     pendingCheckIn: session.pendingCheckIn
       ? { ...session.pendingCheckIn }
       : null,
+    globalSos: session.globalSos ? { ...session.globalSos } : null,
+    processedHardwareSosKeys: Array.isArray(session.processedHardwareSosKeys)
+      ? [...session.processedHardwareSosKeys]
+      : [],
   };
   const exists = library.records.some((item) => item.profile.id === profile.id);
   const records = exists
@@ -376,6 +395,10 @@ function asRecord(value: unknown): ProfileRecord | null {
         })
       : null,
     pendingCheckIn: parsed.pendingCheckIn ?? null,
+    globalSos: parsed.globalSos ?? null,
+    processedHardwareSosKeys: Array.isArray(parsed.processedHardwareSosKeys)
+      ? parsed.processedHardwareSosKeys
+      : [],
   };
 }
 

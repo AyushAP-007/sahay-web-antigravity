@@ -8,9 +8,11 @@ import type {
   EmergencyEvent,
   EventSource,
   EventType,
+  GlobalSosCorrectionRecord,
   MotionPattern,
   NotificationStatus,
   PhoneLocation,
+  RecipientDeliveryRecord,
   ResponseAction,
   RiskLevel,
   SensorSnapshot,
@@ -237,6 +239,11 @@ export function createEmergencyEvent(input: {
   journeyId: string | null;
   confirmed: boolean | null;
   source?: EventSource;
+  incidentId?: string | null;
+  notificationStatus?: NotificationStatus;
+  notificationSummary?: string;
+  recipientDeliveries?: RecipientDeliveryRecord[];
+  correction?: GlobalSosCorrectionRecord | null;
 }): EmergencyEvent {
   const derivedSource: EventSource =
     input.source ??
@@ -247,9 +254,12 @@ export function createEmergencyEvent(input: {
           ? "esp32_serial"
           : "phone"
       : "phone");
-  const notification = simulateContactDelivery(
-    input.responseAction === "notify_contacts" ? input.enabledContacts : 0,
-  );
+  const notification =
+    input.notificationStatus && input.notificationSummary
+      ? { status: input.notificationStatus, summary: input.notificationSummary }
+      : simulateContactDelivery(
+          input.responseAction === "notify_contacts" ? input.enabledContacts : 0,
+        );
   const withheld =
     input.responseAction !== "notify_contacts"
       ? {
@@ -281,6 +291,9 @@ export function createEmergencyEvent(input: {
     motionPattern: input.motionPattern,
     journeyId: input.journeyId,
     confirmed: input.confirmed,
+    incidentId: input.incidentId ?? null,
+    recipientDeliveries: input.recipientDeliveries,
+    correction: input.correction ?? null,
   };
 }
 

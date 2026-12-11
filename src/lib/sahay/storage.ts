@@ -114,6 +114,12 @@ export function migrateState(raw: unknown): SahayState | null {
         })
       : null,
     pendingCheckIn: parsed.pendingCheckIn ?? null,
+    globalSos: (parsed as Partial<SahayState>).globalSos ?? null,
+    processedHardwareSosKeys: Array.isArray(
+      (parsed as Partial<SahayState>).processedHardwareSosKeys,
+    )
+      ? (parsed as Partial<SahayState>).processedHardwareSosKeys
+      : [],
     currentRisk: parsed.currentRisk ?? {
       score: 8,
       level: "low",
@@ -170,5 +176,10 @@ function hydrateEvent(
     motionPattern: event.motionPattern ?? null,
     journeyId: event.journeyId ?? null,
     confirmed: event.confirmed ?? null,
+    incidentId: event.incidentId ?? null,
+    recipientDeliveries: Array.isArray(event.recipientDeliveries)
+      ? event.recipientDeliveries
+      : undefined,
+    correction: event.correction ?? null,
   };
 }

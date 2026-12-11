@@ -9,6 +9,7 @@ export function CheckInHost() {
   const { state, confirmCheckIn, hardwareActiveSos, hardwareDeviceName } = useSahay();
   const navigate = useNavigate();
   const pending = state.pendingCheckIn;
+  const globalSos = state.globalSos ?? null;
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
 
@@ -20,9 +21,16 @@ export function CheckInHost() {
 
   if (!pending || !state.user) return null;
 
+  const deadlineIso =
+    globalSos?.phase === "verifying" && globalSos.countdownDeadlineIso
+      ? globalSos.countdownDeadlineIso
+      : pending.expiresAt;
   const remaining = Math.max(
     0,
-    Math.ceil((new Date(pending.expiresAt).getTime() - now) / 1000),
+    Math.ceil((new Date(deadlineIso).getTime() - now) / 1000),
+  );
+  const isHardwareOrGlobal = Boolean(
+    pending.hardwareSos || hardwareActiveSos || globalSos?.phase === "verifying",
   );
 
   const onOk = async () => {
@@ -57,7 +65,12 @@ export function CheckInHost() {
               {pending.eventType === "CHECKIN_TIMEOUT"
                 ? "Motion check-in"
                 : eventLabel(pending.eventType)}{" "}
-              · {hardwareActiveSos ? `${hardwareDeviceName ?? "ESP32 locket"} · #${hardwareActiveSos.id}` : "demo"}
+              ·{" "}
+              {hardwareActiveSos
+                ? `${hardwareDeviceName ?? "ESP32 locket"} · #${hardwareActiveSos.id}`
+                : isHardwareOrGlobal
+                  ? `SOS verification (${globalSos?.id ?? pending.incidentId ?? "active"})`
+                  : "demo"}
             </p>
           </div>
           <span className="rounded-full bg-warning-soft px-2.5 py-1 text-xs font-bold tabular-nums text-warning">
@@ -66,8 +79,8 @@ export function CheckInHost() {
         </div>
         <p className="mb-4 text-xs leading-relaxed text-muted-fg">
           {pending.reason}{" "}
-          {hardwareActiveSos
-            ? "Confirming I am okay will also cancel the SOS countdown on your ESP32 locket."
+          {isHardwareOrGlobal
+            ? "Confirming I am okay cancels before alert dispatch (and sends sos_cancel to your ESP32 if connected). Choosing I need help dispatches immediately once."
             : "If you do not respond, Sahay records a simulated alert. No SMS or call is sent."}
         </p>
         <div className="grid grid-cols-2 gap-2">

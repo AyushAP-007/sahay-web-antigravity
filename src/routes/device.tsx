@@ -69,6 +69,8 @@ function DeviceScreen() {
     hardwareActiveSos,
     hardwareGpsAuthority,
     hardwareLastCommandResult,
+    rollingMotionCount,
+    hardwareHealthWarning,
     connectHardwareBle,
     disconnectHardwareBle,
     connectHardwareSerial,
@@ -195,6 +197,12 @@ function DeviceScreen() {
           </div>
         ) : null}
 
+        {hardwareHealthWarning ? (
+          <div className="rounded-[13px] bg-warning-soft p-2.5 text-[11px] font-semibold text-warning">
+            {hardwareHealthWarning}
+          </div>
+        ) : null}
+
         {isHardwareConnected ? (
           <div className="grid grid-cols-2 gap-2 rounded-[13px] bg-muted p-2.5 text-[11px]">
             <div>
@@ -206,11 +214,9 @@ function DeviceScreen() {
               </p>
             </div>
             <div>
-              <p className="text-muted-fg">NEO-6M diagnostic</p>
+              <p className="text-muted-fg">Rolling abnormal window (60s)</p>
               <p className="font-semibold text-fg">
-                {hardwareGpsAuthority.neo6mDiagnosticFix
-                  ? "Fix present (ignored)"
-                  : "No fix (ignored)"}
+                {rollingMotionCount} / 3 qualifying incidents
               </p>
             </div>
           </div>

@@ -18,7 +18,68 @@ export interface EmergencyContact {
 }
 
 export type DeviceConnection = "connected" | "disconnected";
-export type NotificationStatus = "pending" | "simulated_sent" | "failed";
+export type NotificationStatus =
+  | "pending"
+  | "user_action_required"
+  | "submitted"
+  | "sent"
+  | "confirmed_delivery"
+  | "simulated_sent"
+  | "failed";
+export type GlobalSosTriggerOrigin =
+  | "esp32_auto_motion"
+  | "esp32_button"
+  | "app_manual";
+export type GlobalSosPhase =
+  | "verifying"
+  | "dispatched"
+  | "cancelled"
+  | "false_alarm"
+  | "resolved";
+
+export interface RecipientDeliveryRecord {
+  contactId: string;
+  name: string;
+  phone: string;
+  status: NotificationStatus;
+  channel: "prototype_local" | "sms_composer" | "webhook_relay";
+  smsUri?: string;
+  detail: string;
+  attemptedAt: string;
+}
+
+export interface GlobalSosCorrectionRecord {
+  triggeredAt: string;
+  source: "esp32_button" | "app";
+  correctionSent: boolean;
+  dispatchStatus: NotificationStatus;
+  recipients: RecipientDeliveryRecord[];
+  summary: string;
+}
+
+export interface GlobalSosIncident {
+  id: string;
+  hardwareBoot: number | null;
+  hardwareSosId: number | null;
+  origin: GlobalSosTriggerOrigin;
+  phase: GlobalSosPhase;
+  reason: string;
+  motionPattern: MotionPattern | null;
+  relatedMotionEvents: string[];
+  createdAt: string;
+  countdownDeadlineIso: string | null;
+  dispatchedAt: string | null;
+  falseAlarmWindowEndsAt: string | null;
+  locationSnapshot: PhoneLocation;
+  originalDispatchSent: boolean;
+  dispatchStatus: NotificationStatus;
+  dispatchSummary: string;
+  recipients: RecipientDeliveryRecord[];
+  eventId: string | null;
+  correction: GlobalSosCorrectionRecord | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+}
 export type RiskLevel = "low" | "medium" | "high" | "critical";
 export type MotionPattern =
   | "idle"
@@ -133,6 +194,9 @@ export interface EmergencyEvent {
   motionPattern: MotionPattern | null;
   journeyId: string | null;
   confirmed: boolean | null;
+  incidentId?: string | null;
+  recipientDeliveries?: RecipientDeliveryRecord[];
+  correction?: GlobalSosCorrectionRecord | null;
 }
 
 export interface AppNotification {
@@ -192,6 +256,7 @@ export interface PendingCheckIn {
   createdAt: string;
   expiresAt: string;
   journeyId: string | null;
+  incidentId?: string | null;
   hardwareSos?: {
     boot: number;
     id: number;
@@ -219,5 +284,7 @@ export interface SahayState {
   settings: AppSettings;
   journey: Journey | null;
   pendingCheckIn: PendingCheckIn | null;
+  globalSos?: GlobalSosIncident | null;
+  processedHardwareSosKeys?: string[];
   currentRisk: RiskSnapshot;
 }

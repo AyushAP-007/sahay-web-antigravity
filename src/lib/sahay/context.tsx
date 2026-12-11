@@ -24,6 +24,8 @@ import {
   shouldAutoEscalatePendingCheckIn,
   type HardwareActiveSosView,
 } from "./hardware-sos";
+import { GlobalSosController } from "./global-sos";
+import { MotionIncidentAggregator } from "./motion-aggregator";
 import {
   Esp32SerialAdapter,
 } from "./serial-hardware";
@@ -34,10 +36,13 @@ import type {
   EmergencyEvent,
   EventSource,
   EventType,
+  GlobalSosIncident,
   Journey,
   MotionPattern,
+  NotificationStatus,
   PendingCheckIn,
   PhoneLocation,
+  RecipientDeliveryRecord,
   SahayState,
   UserProfile,
 } from "./models";
@@ -106,6 +111,11 @@ interface SahayContextValue {
   toggleContact: (id: string) => boolean;
   requestLocation: () => Promise<PhoneLocation>;
   runTestSOS: () => Promise<EmergencyEvent>;
+  triggerManualSos: () => Promise<EmergencyEvent>;
+  markSosFalseAlarm: (source?: "app" | "esp32_button") => Promise<boolean>;
+  resolveActiveSos: (note?: string) => Promise<boolean>;
+  rollingMotionCount: number;
+  hardwareHealthWarning: string | null;
   simulateConnection: (connectionStatus: DeviceStatus["connectionStatus"]) => void;
   simulateBattery: (low: boolean) => void;
   simulateGps: (available: boolean) => void;
@@ -171,10 +181,18 @@ export function SahayProvider({ children }: { children: ReactNode }) {
   const watchStopRef = useRef<(() => void) | null>(null);
   const [ready, setReady] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const [rollingMotionCount, setRollingMotionCount] = useState(0);
+  const [hardwareHealthWarning, setHardwareHealthWarning] = useState<string | null>(null);
+  const globalSosRef = useRef(new GlobalSosController());
+  const motionAggregatorRef = useRef(new MotionIncidentAggregator());
 
   const publish = useCallback((library: ProfileLibrary) => {
     libraryRef.current = library;
     const view = viewFromLibrary(library);
+    globalSosRef.current.rehydrate({
+      incident: view.globalSos ?? null,
+      processedHardwareKeys: view.processedHardwareSosKeys ?? [],
+    });
     stateRef.current = view;
     setState(view);
     try {
@@ -354,11 +372,18 @@ export function SahayProvider({ children }: { children: ReactNode }) {
       flight?: EscalationFlight;
       requireActiveJourney?: boolean;
       source?: EventSource;
+      incidentId?: string | null;
+      notificationStatus?: NotificationStatus;
+      notificationSummary?: string;
+      recipientDeliveries?: RecipientDeliveryRecord[];
+      locationOverride?: PhoneLocation;
+      globalSosOverride?: GlobalSosIncident | null;
+      processedHardwareSosKeysOverride?: string[];
     }): Promise<EmergencyEvent | null> => {
       const current = stateRef.current;
       const ownerId = current.user?.id;
       if (!ownerId) throw new Error("Sign in before recording an event.");
-      const location = await requestPhoneLocation();
+      const location = input.locationOverride ?? (await requestPhoneLocation());
       const refreshed = stateRef.current;
       const user = refreshed.user;
       if (!user || user.id !== ownerId) {
@@ -399,6 +424,10 @@ export function SahayProvider({ children }: { children: ReactNode }) {
         journeyId: input.journeyId,
         confirmed: input.confirmed,
         source: input.source,
+        incidentId: input.incidentId,
+        notificationStatus: input.notificationStatus,
+        notificationSummary: input.notificationSummary,
+        recipientDeliveries: input.recipientDeliveries,
       });
       const notes = createEventNotification(user.id, event);
       const activity = createTestActivityEntries(user.id, event);
@@ -408,6 +437,10 @@ export function SahayProvider({ children }: { children: ReactNode }) {
         refreshed.journey.id === input.journeyId
           ? { ...refreshed.journey, escalationFired: true }
           : refreshed.journey;
+      if (input.globalSosOverride !== undefined) {
+        globalSosRef.current.attachEventId(event.id);
+      }
+      const snap = globalSosRef.current.getSnapshot();
       commit({
         ...refreshed,
         location,
@@ -418,6 +451,10 @@ export function SahayProvider({ children }: { children: ReactNode }) {
           ? [...activity, ...refreshed.activity].slice(0, 100)
           : refreshed.activity,
         pendingCheckIn: null,
+        globalSos:
+          input.globalSosOverride !== undefined ? snap.incident : refreshed.globalSos,
+        processedHardwareSosKeys:
+          input.processedHardwareSosKeysOverride ?? snap.processedHardwareKeys,
       });
       return event;
     },
@@ -893,19 +930,263 @@ export function SahayProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const dispatchGlobalSosIncident = useCallback(
+    async (params: {
+      origin: GlobalSosIncident["origin"];
+      reason: string;
+      motionPattern: MotionPattern | null;
+      hardwareBoot?: number | null;
+      hardwareSosId?: number | null;
+      confirmHardwareOnBle?: boolean;
+    }): Promise<EmergencyEvent | null> => {
+      const initial = stateRef.current;
+      if (!initial.user) throw new Error("Sign in before activating SOS.");
+      // Missing/unavailable GPS must never block emergency dispatch
+      const location = await requestPhoneLocation().catch(() => stateRef.current.location);
+      const refreshed = stateRef.current;
+      const user = refreshed.user;
+      if (!user) return null;
+
+      const userContacts = refreshed.contacts.filter((c) => c.userId === user.id);
+      const outcome = await globalSosRef.current.dispatchNow({
+        origin: params.origin,
+        reason: params.reason,
+        motionPattern: params.motionPattern,
+        location,
+        contacts: userContacts,
+        userName: user.name,
+        hardwareBoot: params.hardwareBoot ?? null,
+        hardwareSosId: params.hardwareSosId ?? null,
+      });
+
+      if (!outcome.dispatchedNow || !outcome.incident) {
+        if (refreshed.pendingCheckIn?.incidentId && outcome.incident?.phase === "dispatched") {
+          commit({
+            ...refreshed,
+            pendingCheckIn: null,
+            globalSos: outcome.incident,
+            processedHardwareSosKeys: outcome.processedHardwareKeys,
+          });
+        }
+        return null;
+      }
+
+      const inc = outcome.incident;
+      const eventType: EventType =
+        inc.origin === "app_manual" || inc.origin === "esp32_button"
+          ? "MANUAL_SOS"
+          : eventTypeFromMotion(inc.motionPattern ?? refreshed.device.sensor.motionPattern);
+      const eventSource: EventSource =
+        inc.origin === "app_manual"
+          ? "phone"
+          : hardwareTransportRef.current === "ble"
+            ? "esp32_ble"
+            : hardwareTransportRef.current === "serial"
+              ? "esp32_serial"
+              : "phone";
+
+      const event = await recordEvent({
+        type: eventType,
+        confirmed: inc.origin !== "esp32_auto_motion",
+        motionPattern: inc.motionPattern,
+        journeyId: refreshed.journey?.status === "active" ? refreshed.journey.id : null,
+        forceNotify: true,
+        source: eventSource,
+        incidentId: inc.id,
+        notificationStatus: inc.dispatchStatus,
+        notificationSummary: inc.dispatchSummary,
+        recipientDeliveries: inc.recipients,
+        locationOverride: location,
+        globalSosOverride: inc,
+        processedHardwareSosKeysOverride: outcome.processedHardwareKeys,
+      });
+
+      if (hardwareTransportRef.current === "ble" && bleAdapterRef.current?.isConnected()) {
+        if (params.origin === "app_manual" && params.hardwareSosId == null) {
+          await bleAdapterRef.current.sendSosTrigger("app");
+        } else if (
+          params.confirmHardwareOnBle &&
+          typeof params.hardwareBoot === "number" &&
+          typeof params.hardwareSosId === "number"
+        ) {
+          await bleAdapterRef.current.sendSosConfirm({
+            boot: params.hardwareBoot,
+            id: params.hardwareSosId,
+          });
+        } else if (
+          typeof params.hardwareBoot === "number" &&
+          typeof params.hardwareSosId === "number"
+        ) {
+          const ack = await bleAdapterRef.current.sendSosAck({
+            boot: params.hardwareBoot,
+            id: params.hardwareSosId,
+          });
+          if (ack.sent) {
+            sosTrackerRef.current.markAcknowledged(
+              params.hardwareBoot,
+              params.hardwareSosId,
+            );
+            hardwareActiveSosRef.current = sosTrackerRef.current.getActiveSos();
+            setHardwareActiveSos(hardwareActiveSosRef.current);
+          }
+        }
+      } else if (hardwareTransportRef.current === "serial") {
+        await serialAdapterRef.current?.sendRaw("a");
+      }
+
+      return event;
+    },
+    [commit, recordEvent],
+  );
+
+  const triggerManualSos = useCallback(async () => {
+    const current = stateRef.current;
+    const event = await dispatchGlobalSosIncident({
+      origin: "app_manual",
+      reason: "Manual SOS triggered immediately by user in Sahay app.",
+      motionPattern: current.device.sensor.motionPattern,
+    });
+    if (event) return event;
+    // Already dispatched active SOS: return linked event without creating a second incident
+    const existing = stateRef.current.events.find(
+      (item) => item.id === stateRef.current.globalSos?.eventId,
+    );
+    if (existing) return existing;
+    throw new Error("Unable to record SOS event.");
+  }, [dispatchGlobalSosIncident]);
+
+  const markSosFalseAlarm = useCallback(
+    async (source: "app" | "esp32_button" = "app"): Promise<boolean> => {
+      const current = stateRef.current;
+      if (!current.user) return false;
+      const outcome = await globalSosRef.current.markFalseAlarm({
+        source,
+        userName: current.user.name,
+      });
+
+      if (outcome.rejectedReason === "false_alarm_window_expired") {
+        commit({
+          ...current,
+          activity: prependActivity(
+            current,
+            createActivityEntry(
+              current.user.id,
+              "False-alarm gesture ignored after 5-minute window",
+              "Dispatched SOS stays open past the 5-minute gesture window. Use deliberate Resolve Incident in the app.",
+              "checkin",
+            ),
+          ),
+        });
+        return false;
+      }
+
+      if (!outcome.changed || !outcome.incident) return false;
+
+      if (source === "app") {
+        const hw =
+          sosTrackerRef.current.getActiveSos() ?? hardwareActiveSosRef.current;
+        if (hw) {
+          await cancelHardwareSosCommand({ boot: hw.boot, id: hw.id });
+        }
+      }
+
+      const inc = outcome.incident;
+      const updatedEvents = current.events.map((ev) =>
+        ev.id === inc.eventId || ev.incidentId === inc.id
+          ? { ...ev, correction: inc.correction }
+          : ev,
+      );
+
+      commit({
+        ...current,
+        events: updatedEvents,
+        pendingCheckIn: null,
+        globalSos: inc,
+        processedHardwareSosKeys: outcome.processedHardwareKeys,
+        notifications: outcome.correctionDispatchedNow
+          ? [
+              createLocalNotification({
+                userId: current.user.id,
+                eventId: inc.eventId,
+                title: "False alarm correction dispatched",
+                body: inc.correction?.summary ?? "Correction sent to alerted contacts.",
+                kind: "checkin",
+              }),
+              ...current.notifications,
+            ].slice(0, 80)
+          : current.notifications,
+        activity: prependActivity(
+          current,
+          createActivityEntry(
+            current.user.id,
+            outcome.correctionDispatchedNow
+              ? "False alarm correction sent"
+              : "SOS marked false alarm locally",
+            inc.correction?.summary ?? "Marked accidental inside the 5-minute window.",
+            "checkin",
+          ),
+        ),
+      });
+      return true;
+    },
+    [cancelHardwareSosCommand, commit],
+  );
+
+  const resolveActiveSos = useCallback(
+    async (note?: string): Promise<boolean> => {
+      const current = stateRef.current;
+      if (!current.user) return false;
+      const outcome = globalSosRef.current.resolveIncident({ note });
+      if (!outcome.changed || !outcome.incident) return false;
+
+      const hw =
+        sosTrackerRef.current.getActiveSos() ?? hardwareActiveSosRef.current;
+      if (hw) {
+        await cancelHardwareSosCommand({ boot: hw.boot, id: hw.id });
+      }
+
+      commit({
+        ...current,
+        pendingCheckIn: null,
+        globalSos: outcome.incident,
+        processedHardwareSosKeys: outcome.processedHardwareKeys,
+        activity: prependActivity(
+          current,
+          createActivityEntry(
+            current.user.id,
+            "SOS incident resolved in app",
+            outcome.incident.resolutionNote ?? "Resolved deliberately by user.",
+            "checkin",
+          ),
+        ),
+      });
+      return true;
+    },
+    [cancelHardwareSosCommand, commit],
+  );
+
   const confirmCheckIn = useCallback(
     async (ok: boolean) => {
       const current = stateRef.current;
       const pending = current.pendingCheckIn;
+      const gSos = globalSosRef.current.getSnapshot().incident;
       const activeSos =
         pending?.hardwareSos ??
         sosTrackerRef.current.getActiveSos() ??
-        hardwareActiveSosRef.current;
+        hardwareActiveSosRef.current ??
+        (typeof gSos?.hardwareBoot === "number" && typeof gSos?.hardwareSosId === "number"
+          ? { boot: gSos.hardwareBoot, id: gSos.hardwareSosId, source: gSos.origin }
+          : null);
 
       if (!current.user) return null;
-      if (!pending && !(ok && activeSos)) return null;
+      if (!pending && !(ok && (activeSos || gSos?.phase === "dispatched"))) return null;
 
       if (ok) {
+        if (gSos?.phase === "dispatched") {
+          await markSosFalseAlarm("app");
+          return null;
+        }
+
         if (activeSos) {
           const sent = await cancelHardwareSosCommand({
             boot: activeSos.boot,
@@ -917,16 +1198,19 @@ export function SahayProvider({ children }: { children: ReactNode }) {
             );
             return null;
           }
+          const cancelOut = globalSosRef.current.cancelDuringVerification();
           const resolved = pending ? applyOkay(current) : current;
           commit({
             ...resolved,
             pendingCheckIn: null,
+            globalSos: cancelOut.incident ?? resolved.globalSos,
+            processedHardwareSosKeys: cancelOut.processedHardwareKeys,
             activity: prependActivity(
               current,
               createActivityEntry(
                 current.user.id,
                 `Sent SOS cancel to ESP32 (#${activeSos.id})`,
-                "Sent sos_cancel command to the connected ESP32 locket and cleared check-in prompt.",
+                "Sent sos_cancel during verification countdown. No alert was dispatched.",
                 "checkin",
               ),
             ),
@@ -934,9 +1218,13 @@ export function SahayProvider({ children }: { children: ReactNode }) {
           return null;
         }
 
+        const cancelOut = globalSosRef.current.cancelDuringVerification();
         const resolved = applyOkay(current);
         commit({
           ...resolved,
+          pendingCheckIn: null,
+          globalSos: cancelOut.incident ?? resolved.globalSos,
+          processedHardwareSosKeys: cancelOut.processedHardwareKeys,
           activity: prependActivity(
             current,
             createActivityEntry(
@@ -952,38 +1240,29 @@ export function SahayProvider({ children }: { children: ReactNode }) {
 
       if (!pending) return null;
 
-      if (pending.hardwareSos) {
-        const decision = sosTrackerRef.current.markEscalatedByUser(
-          pending.hardwareSos.boot,
-          pending.hardwareSos.id,
-        );
-        if (!decision.recordEventNow) {
-          commit({ ...current, pendingCheckIn: null });
-          return null;
-        }
-        const event = await escalatePending(pending);
-        if (event && decision.shouldAckNow) {
-          if (hardwareTransportRef.current === "ble" && bleAdapterRef.current?.isConnected()) {
-            const ack = await bleAdapterRef.current.sendSosAck({
-              boot: pending.hardwareSos.boot,
-              id: pending.hardwareSos.id,
-            });
-            if (ack.sent) {
-              sosTrackerRef.current.markAcknowledged(
-                pending.hardwareSos.boot,
-                pending.hardwareSos.id,
-              );
-            }
-          } else if (hardwareTransportRef.current === "serial") {
-            await serialAdapterRef.current?.sendRaw("a");
+      if (pending.incidentId || gSos?.phase === "verifying") {
+        const hwBoot = pending.hardwareSos?.boot ?? gSos?.hardwareBoot ?? null;
+        const hwId = pending.hardwareSos?.id ?? gSos?.hardwareSosId ?? null;
+        if (typeof hwBoot === "number" && typeof hwId === "number") {
+          const decision = sosTrackerRef.current.markEscalatedByUser(hwBoot, hwId);
+          if (!decision.recordEventNow) {
+            commit({ ...current, pendingCheckIn: null });
+            return null;
           }
         }
-        return event;
+        return dispatchGlobalSosIncident({
+          origin: gSos?.origin ?? "esp32_auto_motion",
+          reason: pending.reason,
+          motionPattern: pending.motionPattern,
+          hardwareBoot: hwBoot,
+          hardwareSosId: hwId,
+          confirmHardwareOnBle: true,
+        });
       }
 
       return escalatePending(pending);
     },
-    [cancelHardwareSosCommand, commit, escalatePending],
+    [cancelHardwareSosCommand, commit, dispatchGlobalSosIncident, escalatePending, markSosFalseAlarm],
   );
 
   const markNotificationsRead = useCallback(() => {
@@ -1017,6 +1296,38 @@ export function SahayProvider({ children }: { children: ReactNode }) {
     const tick = () => {
       const current = stateRef.current;
       if (!current.user) return;
+
+      const activeGlobal = globalSosRef.current.getSnapshot().incident;
+      if (
+        activeGlobal?.phase === "verifying" &&
+        activeGlobal.countdownDeadlineIso &&
+        Date.now() >= Date.parse(activeGlobal.countdownDeadlineIso)
+      ) {
+        if (handlingExpiry.current) return;
+        handlingExpiry.current = true;
+        if (
+          typeof activeGlobal.hardwareBoot === "number" &&
+          typeof activeGlobal.hardwareSosId === "number"
+        ) {
+          sosTrackerRef.current.markEscalatedByUser(
+            activeGlobal.hardwareBoot,
+            activeGlobal.hardwareSosId,
+          );
+        }
+        void dispatchGlobalSosIncident({
+          origin: activeGlobal.origin,
+          reason: activeGlobal.reason,
+          motionPattern: activeGlobal.motionPattern,
+          hardwareBoot: activeGlobal.hardwareBoot,
+          hardwareSosId: activeGlobal.hardwareSosId,
+          confirmHardwareOnBle: true,
+        })
+          .catch(() => null)
+          .finally(() => {
+            handlingExpiry.current = false;
+          });
+        return;
+      }
 
       if (shouldAutoEscalatePendingCheckIn(current.pendingCheckIn)) {
         if (handlingExpiry.current) return;
@@ -1083,7 +1394,7 @@ export function SahayProvider({ children }: { children: ReactNode }) {
     };
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [commit, escalatePending, ready, recordEvent]);
+  }, [commit, dispatchGlobalSosIncident, escalatePending, ready, recordEvent]);
 
   useEffect(() => {
     watchStopRef.current?.();
@@ -1503,12 +1814,34 @@ export function SahayProvider({ children }: { children: ReactNode }) {
         setHardwareDiagnostics((prev) =>
           [`SENSOR ${ev.name}: ${ev.status}`, ...prev].slice(0, 25),
         );
+        const health = motionAggregatorRef.current.ingestSensorHealth(ev);
+        if (health.isWarning && health.message) {
+          setHardwareHealthWarning(health.message);
+          const current = stateRef.current;
+          if (current.user) {
+            commit({
+              ...current,
+              activity: prependActivity(
+                current,
+                createActivityEntry(
+                  current.user.id,
+                  `Device health warning (${ev.name})`,
+                  health.message,
+                  "device",
+                ),
+              ),
+            });
+          }
+        } else if (ev.status === "online") {
+          setHardwareHealthWarning(null);
+        }
         return;
       }
 
       if (ev.type === "telemetry") {
         setHardwareTelemetry(ev);
         if (ev.dev) setHardwareDeviceName(ev.dev);
+        if (ev.mpu) setHardwareHealthWarning(null);
         applyHardwareSensorState({
           pattern: ev.label,
           accelMagnitude: ev.aMag,
@@ -1531,7 +1864,7 @@ export function SahayProvider({ children }: { children: ReactNode }) {
         applyHardwareSensorState({
           pattern: ev.label,
           accelMagnitude: ev.accelMag,
-          evaluateIncident: isIncident,
+          evaluateIncident: false,
           recordActivityTitle: isIncident
             ? `ESP32 motion incident: ${ev.label.replaceAll("_", " ")}`
             : undefined,
@@ -1541,6 +1874,59 @@ export function SahayProvider({ children }: { children: ReactNode }) {
               }.`
             : undefined,
         });
+
+        if (isIncident) {
+          const decision = motionAggregatorRef.current.ingestHardwareMotion(ev, Date.now());
+          if (decision) {
+            setRollingMotionCount(decision.windowCount);
+            const activeGlobal = globalSosRef.current.getSnapshot().incident;
+            if (
+              activeGlobal &&
+              (activeGlobal.phase === "verifying" || activeGlobal.phase === "dispatched")
+            ) {
+              const enriched = globalSosRef.current.enrichActiveIncident(ev.label);
+              if (enriched.changed) {
+                commit({
+                  ...stateRef.current,
+                  globalSos: enriched.incident,
+                });
+              }
+            } else if (decision.shouldTriggerVerification) {
+              const current = stateRef.current;
+              const vOutcome = globalSosRef.current.beginVerification({
+                origin: "esp32_auto_motion",
+                reason:
+                  decision.triggerReason ??
+                  `ESP32 detected ${ev.label.replaceAll("_", " ")}.`,
+                motionPattern: ev.label,
+                location: current.location,
+                countdownMs: 30_000,
+              });
+              if (vOutcome.changed && vOutcome.incident && current.user) {
+                const inc = vOutcome.incident;
+                const projected = riskFromState(current);
+                commit({
+                  ...current,
+                  currentRisk: projected,
+                  globalSos: inc,
+                  processedHardwareSosKeys: vOutcome.processedHardwareKeys,
+                  pendingCheckIn: {
+                    id: createLocalId("checkin"),
+                    reason: inc.reason,
+                    motionPattern: ev.label,
+                    risk: projected,
+                    eventType: eventTypeFromMotion(ev.label),
+                    createdAt: inc.createdAt,
+                    expiresAt: inc.countdownDeadlineIso ?? new Date(Date.now() + 30_000).toISOString(),
+                    journeyId:
+                      current.journey?.status === "active" ? current.journey.id : null,
+                    incidentId: inc.id,
+                  },
+                });
+              }
+            }
+          }
+        }
         return;
       }
 
@@ -1554,40 +1940,54 @@ export function SahayProvider({ children }: { children: ReactNode }) {
         const motionPattern = current.device.sensor.motionPattern;
         const eventType: EventType =
           ev.source === "button" ? "MANUAL_SOS" : eventTypeFromMotion(motionPattern);
-        const eventSource: EventSource =
-          hardwareTransportRef.current === "ble" ? "esp32_ble" : "esp32_serial";
+        const origin =
+          ev.source === "button"
+            ? "esp32_button"
+            : ev.source === "app"
+              ? "app_manual"
+              : "esp32_auto_motion";
 
         if (ev.state === "pending") {
-          if (current.user && (transition.openCheckIn || transition.updateExistingCheckIn)) {
-            const timeoutMs =
-              ev.countdownMs && ev.countdownMs > 0
-                ? ev.countdownMs
-                : (current.settings.checkInSeconds || CHECKIN_SECONDS_DEFAULT) * 1000;
+          const timeoutMs =
+            ev.countdownMs && ev.countdownMs > 0
+              ? ev.countdownMs
+              : ev.source === "button"
+                ? 10_000
+                : 30_000;
+          const vOutcome = globalSosRef.current.beginVerification({
+            origin,
+            hardwareBoot: ev.boot,
+            hardwareSosId: ev.id,
+            reason:
+              ev.source === "button"
+                ? "Physical SOS button pressed on ESP32 locket. Confirm you are safe to cancel or escalate immediately."
+                : `ESP32 detected ${ev.source.replaceAll("_", " ")}. Confirm you are safe within 30s to cancel before alert dispatch.`,
+            motionPattern,
+            location: current.location,
+            countdownMs: timeoutMs,
+          });
+          const inc = vOutcome.incident;
+          if (current.user && inc && (transition.openCheckIn || transition.updateExistingCheckIn)) {
             const projected = riskFromState(current);
             commit({
               ...current,
               currentRisk: projected,
+              globalSos: inc,
+              processedHardwareSosKeys: vOutcome.processedHardwareKeys,
               pendingCheckIn: {
                 id:
-                  current.pendingCheckIn?.hardwareSos?.boot === ev.boot &&
-                  current.pendingCheckIn?.hardwareSos?.id === ev.id
+                  current.pendingCheckIn?.incidentId === inc.id
                     ? current.pendingCheckIn.id
                     : createLocalId("checkin"),
-                reason:
-                  ev.source === "button"
-                    ? "Physical SOS button pressed on ESP32 locket. Confirm you are safe to cancel or escalate immediately."
-                    : `ESP32 detected ${ev.source.replaceAll("_", " ")}. Confirm you are safe to cancel the locket countdown.`,
+                reason: inc.reason,
                 motionPattern,
                 risk: projected,
                 eventType,
-                createdAt:
-                  current.pendingCheckIn?.hardwareSos?.boot === ev.boot &&
-                  current.pendingCheckIn?.hardwareSos?.id === ev.id
-                    ? current.pendingCheckIn.createdAt
-                    : nowIso,
-                expiresAt: new Date(Date.now() + timeoutMs).toISOString(),
+                createdAt: inc.createdAt,
+                expiresAt: inc.countdownDeadlineIso ?? new Date(Date.now() + timeoutMs).toISOString(),
                 journeyId:
                   current.journey?.status === "active" ? current.journey.id : null,
+                incidentId: inc.id,
                 hardwareSos: {
                   boot: ev.boot,
                   id: ev.id,
@@ -1637,17 +2037,15 @@ export function SahayProvider({ children }: { children: ReactNode }) {
           };
 
           if (transition.recordEvent) {
-            void recordEvent({
-              type: eventType,
-              confirmed: ev.source === "button",
+            void dispatchGlobalSosIncident({
+              origin,
+              reason:
+                ev.source === "button"
+                  ? "Physical SOS confirmed by ESP32 GPIO4 button."
+                  : `Automatic ESP32 SOS confirmed (${ev.source}).`,
               motionPattern,
-              journeyId:
-                current.journey?.status === "active" ? current.journey.id : null,
-              forceNotify: true,
-              source: eventSource,
-            }).then(async (recorded) => {
-              if (!recorded) return;
-              await ackHardware();
+              hardwareBoot: ev.boot,
+              hardwareSosId: ev.id,
             });
           } else {
             if (current.pendingCheckIn?.hardwareSos) {
@@ -1658,28 +2056,51 @@ export function SahayProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        if (
-          ev.state === "cancelled" ||
-          ev.state === "false_alarm" ||
-          ev.state === "closed"
-        ) {
+        if (ev.state === "cancelled") {
+          const cancelOut = globalSosRef.current.cancelDuringVerification();
           const resolved = current.pendingCheckIn ? applyOkay(current) : current;
           commit({
             ...resolved,
             pendingCheckIn: null,
+            globalSos: cancelOut.incident ?? resolved.globalSos,
+            processedHardwareSosKeys: cancelOut.processedHardwareKeys,
             activity:
               current.user && transition.logActivity
                 ? prependActivity(
                     resolved,
                     createActivityEntry(
                       current.user.id,
-                      `Locket SOS ${ev.state.replaceAll("_", " ")}`,
-                      `Hardware SOS #${ev.id} was cleared (${ev.state.replaceAll("_", " ")}).`,
+                      `Locket SOS cancelled (#${ev.id})`,
+                      "Cancelled on ESP32 during verification countdown before alert dispatch.",
                       "checkin",
                     ),
                   )
                 : resolved.activity,
           });
+          return;
+        }
+
+        if (ev.state === "false_alarm") {
+          void markSosFalseAlarm("esp32_button");
+          return;
+        }
+
+        if (ev.state === "closed") {
+          // Firmware 5-minute physical gesture window ended; preserve app dispatched incident for deliberate resolution
+          if (current.user && transition.logActivity) {
+            commit({
+              ...current,
+              activity: prependActivity(
+                current,
+                createActivityEntry(
+                  current.user.id,
+                  `Locket 5-min gesture window ended (#${ev.id})`,
+                  "Physical double-press false-alarm window expired on ESP32. Dispatched alert stays open until resolved in app.",
+                  "checkin",
+                ),
+              ),
+            });
+          }
         }
       }
     },
@@ -1873,6 +2294,11 @@ export function SahayProvider({ children }: { children: ReactNode }) {
       toggleContact,
       requestLocation,
       runTestSOS,
+      triggerManualSos,
+      markSosFalseAlarm,
+      resolveActiveSos,
+      rollingMotionCount,
+      hardwareHealthWarning,
       simulateConnection,
       simulateBattery,
       simulateGps,
@@ -1920,6 +2346,11 @@ export function SahayProvider({ children }: { children: ReactNode }) {
       toggleContact,
       requestLocation,
       runTestSOS,
+      triggerManualSos,
+      markSosFalseAlarm,
+      resolveActiveSos,
+      rollingMotionCount,
+      hardwareHealthWarning,
       simulateConnection,
       simulateBattery,
       simulateGps,

@@ -47,6 +47,10 @@ export interface HardwareMotionEvent extends HardwareLocationMeta {
   baseScore?: number;
   t?: number;
   seq?: number;
+  boot?: number;
+  incidentId?: number;
+  confident?: boolean;
+  windowCount?: number;
   dev?: string;
   protocolVersion?: number;
   accelMag?: number;
@@ -448,6 +452,30 @@ export function buildSosCancelPayload(params: {
     type: "sos_cancel",
     boot: Math.floor(params.boot),
     id: Math.floor(params.id),
+    commandId: Math.floor(params.commandId),
+  });
+}
+
+export function buildSosConfirmPayload(params: {
+  boot: number;
+  id: number;
+  commandId: number;
+}): string {
+  return JSON.stringify({
+    type: "sos_confirm",
+    boot: Math.floor(params.boot),
+    id: Math.floor(params.id),
+    commandId: Math.floor(params.commandId),
+  });
+}
+
+export function buildSosTriggerPayload(params: {
+  commandId: number;
+  source?: string;
+}): string {
+  return JSON.stringify({
+    type: "sos_trigger",
+    source: params.source ?? "app",
     commandId: Math.floor(params.commandId),
   });
 }

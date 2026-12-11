@@ -51,12 +51,24 @@ function EventScreen() {
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
-  const notificationLabel =
-    event.notificationStatus === "simulated_sent"
-      ? "Simulated sent"
-      : event.notificationStatus === "failed"
-        ? "Failed"
-        : "Pending";
+  const notificationLabel = (() => {
+    switch (event.notificationStatus) {
+      case "confirmed_delivery":
+        return "Confirmed delivery";
+      case "sent":
+        return "Sent";
+      case "submitted":
+        return "Submitted";
+      case "user_action_required":
+        return "User action required (manual SMS composer)";
+      case "simulated_sent":
+        return "Simulated preview";
+      case "failed":
+        return "Failed";
+      default:
+        return "Pending";
+    }
+  })();
 
   return (
     <SahayShell
@@ -108,6 +120,35 @@ function EventScreen() {
         <Detail label="Response" value={responseLabel(event.responseAction)} />
         <Detail label="Notification status" value={notificationLabel} />
         <HelperText>{event.notificationSummary}</HelperText>
+        {event.recipientDeliveries && event.recipientDeliveries.length > 0 ? (
+          <div className="mt-1 flex flex-col gap-1.5 rounded-xl bg-muted p-2.5">
+            {event.recipientDeliveries.map((rec) => (
+              <div key={rec.contactId} className="flex items-center justify-between gap-2 text-[11px]">
+                <div>
+                  <p className="font-semibold text-fg">{rec.name}</p>
+                  <p className="text-muted-fg">{rec.status.replaceAll("_", " ")}</p>
+                </div>
+                {rec.smsUri ? (
+                  <a
+                    href={rec.smsUri}
+                    className="rounded-lg bg-primary px-2 py-1 text-[10px] font-semibold text-primary-fg"
+                  >
+                    Open SMS (manual send)
+                  </a>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {event.correction ? (
+          <div className="mt-1 rounded-xl bg-warning-soft p-2.5 text-[11px]">
+            <p className="font-semibold text-warning">
+              False-alarm resolution ({event.correction.source}) ·{" "}
+              {event.correction.correctionSent ? "Correction sent" : "No correction sent"}
+            </p>
+            <p className="text-muted-fg">{event.correction.summary}</p>
+          </div>
+        ) : null}
       </Panel>
 
       <Panel className="gap-2">
@@ -156,19 +197,32 @@ function EventScreen() {
         <SectionTitle title="Device status at the time" />
         <Detail
           label="Connection"
-          value={`${event.deviceStatus.connectionStatus} · simulated`}
+          value={`${event.deviceStatus.connectionStatus}${
+            event.deviceStatus.simulationMode ? " · simulated" : " · hardware"
+          }`}
         />
-        <Detail label="Demo battery" value={`${event.deviceStatus.battery}%`} />
+        <Detail
+          label={event.deviceStatus.simulationMode ? "Demo battery" : "Battery"}
+          value={`${event.deviceStatus.battery}%`}
+        />
         <Detail
           label="Device GPS"
-          value={`${event.deviceStatus.gpsStatus} · simulated`}
+          value={`${event.deviceStatus.gpsStatus}${
+            event.deviceStatus.simulationMode ? " · simulated" : " · App GPS"
+          }`}
         />
         <Detail
           label="Communication"
-          value={`${event.deviceStatus.communicationStatus} · simulated`}
+          value={`${event.deviceStatus.communicationStatus}${
+            event.deviceStatus.simulationMode ? " · simulated" : ` · ${event.deviceStatus.transport ?? "hardware"}`
+          }`}
         />
         <Detail label="Device ID" value={event.deviceStatus.id} />
-        <HelperText>Physical locket hardware was not connected.</HelperText>
+        <HelperText>
+          {event.deviceStatus.simulationMode
+            ? "Physical locket hardware was not connected."
+            : "Captured while paired with ESP32 locket hardware."}
+        </HelperText>
       </Panel>
       <Button variant="outline" onClick={() => void navigate({ to: "/history" })}>
         Back to event history

@@ -4,6 +4,8 @@ import {
   buildAppLocationPayload,
   buildSosAckPayload,
   buildSosCancelPayload,
+  buildSosConfirmPayload,
+  buildSosTriggerPayload,
   HardwareEventDeduplicator,
   NewlineFrameDecoder,
   parseHardwareLine,
@@ -241,6 +243,23 @@ export class Esp32BleAdapter {
   }): Promise<{ sent: boolean; commandId: number }> {
     const commandId = ++this.commandSeq;
     const payload = buildSosCancelPayload({ ...params, commandId });
+    const sent = await this.sendRawLine(payload);
+    return { sent, commandId };
+  }
+
+  async sendSosConfirm(params: {
+    boot: number;
+    id: number;
+  }): Promise<{ sent: boolean; commandId: number }> {
+    const commandId = ++this.commandSeq;
+    const payload = buildSosConfirmPayload({ ...params, commandId });
+    const sent = await this.sendRawLine(payload);
+    return { sent, commandId };
+  }
+
+  async sendSosTrigger(source = "app"): Promise<{ sent: boolean; commandId: number }> {
+    const commandId = ++this.commandSeq;
+    const payload = buildSosTriggerPayload({ commandId, source });
     const sent = await this.sendRawLine(payload);
     return { sent, commandId };
   }

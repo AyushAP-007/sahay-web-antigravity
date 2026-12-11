@@ -66,5 +66,19 @@ Bidirectional Bluetooth Low Energy (BLE) integration between the existing SAHAY 
 - **Hardware vs Simulation Source Distinction (`models.ts`, `safety.ts`, `services.ts`, `storage.ts`, `event.$id.tsx`, `device.tsx`)**: COMPLETED — real ESP32 telemetry & events distinguished from simulated mode without altering Risk Engine scores/thresholds.
 - **Focused Regression Tests & Verification (`ble-hardware.test.ts`)**: COMPLETED — 12/12 BLE & SOS lifecycle tests passed; 131/131 total TS tests passed (`0` failed, `0` skipped); `typecheck`, `lint`, and `build:dev` exited `0`.
 
-## Exact Next Task
-Compile/upload `C:\Users\ayush\Downloads\Sahay_Motion_Firmware_BLE\Sahay_Motion_Firmware_BLE.ino` in Arduino IDE (since `arduino-cli` is not installed here), then test live physical BLE pairing (`SAHAY-F005`) and SOS sync at `http://localhost:8080/device`.
+### Final Motion Detection & Global SOS Integration Checkpoints
+- **ESP32 Firmware (`C:\Users\ayush\Downloads\Sahay_Motion_Firmware_BLE\Sahay_Motion_Firmware_BLE.ino`, `sahay-motion-0.5-ble`)**: COMPLETED — updated `AUTO_COUNTDOWN_MS` to `30000` (30 s), `FALSE_ALARM_WINDOW_MS` to `300000` (5 min), added `incidentId`/`boot`/`confident`/`windowCount` fields and `3-in-60s` abnormal rolling window (`ABNORMAL_WINDOW_MS = 60000`, `ABNORMAL_THRESHOLD_COUNT = 3`) preserving immediate verified fall & sustained struggle triggers + GPIO4 gestures, and added `sos_confirm` + `sos_trigger` BLE RX commands.
+- **Rolling Motion Aggregator (`motion-aggregator.ts`) & BLE RX Commands (`hardware-protocol.ts`, `ble-hardware.ts`)**: COMPLETED.
+- **Unified Global SOS Controller & Persistence (`global-sos.ts`, `models.ts`, `profiles.ts`, `storage.ts`, `services.ts`, `context.tsx`)**: COMPLETED — persisted `GlobalSosIncident`, real wall-clock deadlines, manual immediate dispatch, 30s auto verification, 5-min false-alarm correction gating, honest notification dispatch statuses, and sensor health warnings wired.
+- **UI Controls & Notification Honest Display (`check-in.tsx`, `index.tsx`, `device.tsx`, `event.$id.tsx`)**: COMPLETED — manual immediate SOS, active SOS 5-min false alarm & deliberate resolve controls, device-health warning display, rolling 60s counter display, and honest recipient delivery / manual SMS composer UI.
+- **16-Scenario Test Suite & Final Verification (`global-sos.test.ts` + full checks)**: COMPLETED
+  - `node --use-system-ca --experimental-strip-types --test src/lib/sahay/global-sos.test.ts`: **16/16** passed (`0` failed, `0` skipped).
+  - `npm.cmd run test`: **147/147** TypeScript tests across 19 suites passed (`0` failed, `0` skipped; `'scripts/**/*.test.mjs'` matched `0` files in PowerShell).
+  - `npm.cmd run typecheck` (`tsc --noEmit`): exited `0`.
+  - `npm.cmd run lint` (`eslint .`): exited `0` (0 errors).
+  - `npm.cmd run build:dev`: exited `0`.
+  - **Firmware compile**: `arduino-cli` is not installed locally; Arduino IDE compile & upload of `C:\Users\ayush\Downloads\Sahay_Motion_Firmware_BLE\Sahay_Motion_Firmware_BLE.ino` (`sahay-motion-0.5-ble`) + physical ESP32 hardware testing remain required.
+
+## Global SOS State Transitions & Limitations
+- **State Machine**: `verifying` (30 s real wall-clock deadline for automatic trigger; 10 s on physical button hold or bypassed for manual SOS) -> `dispatched` (5-minute false-alarm window `falseAlarmWindowEndsAt = dispatchedAt + 300_000`) -> `cancelled` | `false_alarm` | `resolved`.
+- **Correction Dispatch Honesty**: Browser prototype mode marks alerts `user_action_required` (SMS URI composer link) or `pending` (no contacts) rather than falsely reporting SMS delivery; false-alarm corrections dispatch ONCE inside 5 minutes ONLY when `originalDispatchSent === true`. Browser tabs cannot guarantee background dispatch after closure or offline loss.
