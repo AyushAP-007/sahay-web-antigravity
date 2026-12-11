@@ -6,7 +6,7 @@ import { useSahay } from "@/lib/sahay/context";
 import { eventLabel } from "@/lib/sahay/safety";
 
 export function CheckInHost() {
-  const { state, confirmCheckIn } = useSahay();
+  const { state, confirmCheckIn, hardwareActiveSos, hardwareDeviceName } = useSahay();
   const navigate = useNavigate();
   const pending = state.pendingCheckIn;
   const [busy, setBusy] = useState(false);
@@ -57,7 +57,7 @@ export function CheckInHost() {
               {pending.eventType === "CHECKIN_TIMEOUT"
                 ? "Motion check-in"
                 : eventLabel(pending.eventType)}{" "}
-              · demo
+              · {hardwareActiveSos ? `${hardwareDeviceName ?? "ESP32 locket"} · #${hardwareActiveSos.id}` : "demo"}
             </p>
           </div>
           <span className="rounded-full bg-warning-soft px-2.5 py-1 text-xs font-bold tabular-nums text-warning">
@@ -65,8 +65,10 @@ export function CheckInHost() {
           </span>
         </div>
         <p className="mb-4 text-xs leading-relaxed text-muted-fg">
-          {pending.reason} If you do not respond, Sahay records a simulated
-          alert. No SMS or call is sent.
+          {pending.reason}{" "}
+          {hardwareActiveSos
+            ? "Confirming I am okay will also cancel the SOS countdown on your ESP32 locket."
+            : "If you do not respond, Sahay records a simulated alert. No SMS or call is sent."}
         </p>
         <div className="grid grid-cols-2 gap-2">
           <Button

@@ -8,6 +8,20 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import {
+  Esp32BleAdapter,
+} from "./ble-hardware";
+import {
+  orientationFromAccel,
+  type HardwareCommandResultEvent,
+  type HardwareConnectionState,
+  type HardwareTelemetryEvent,
+  type HardwareTransport,
+  type ParsedHardwareEvent,
+} from "./hardware-protocol";
+import {
+  Esp32SerialAdapter,
+} from "./serial-hardware";
 import type {
   AppSettings,
   DeviceStatus,
@@ -59,6 +73,22 @@ function freshState(): SahayState {
   return viewFromLibrary(emptyLibrary());
 }
 
+export interface HardwareActiveSos {
+  boot: number;
+  id: number;
+  state: "pending" | "confirmed";
+  source: string;
+  countdownMs?: number;
+  acknowledged: boolean;
+}
+
+export interface HardwareGpsAuthority {
+  status: "app_fresh" | "app_unavailable";
+  firmwareLocSource: string | null;
+  neo6mDiagnosticFix: boolean;
+  lastSentAt: string | null;
+}
+
 interface SahayContextValue {
   state: SahayState;
   ready: boolean;
@@ -101,6 +131,23 @@ interface SahayContextValue {
   markNotificationsRead: () => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
   setActivityEnabled: (enabled: boolean) => void;
+  hardwareTransport: HardwareTransport;
+  hardwareStatus: HardwareConnectionState;
+  hardwareMessage: string | null;
+  hardwareDeviceName: string | null;
+  hardwareFirmwareVersion: string | null;
+  hardwareLastReceivedAt: string | null;
+  hardwareDiagnostics: string[];
+  hardwareTelemetry: HardwareTelemetryEvent | null;
+  hardwareActiveSos: HardwareActiveSos | null;
+  hardwareGpsAuthority: HardwareGpsAuthority;
+  hardwareLastCommandResult: HardwareCommandResultEvent | null;
+  connectHardwareBle: () => Promise<boolean>;
+  disconnectHardwareBle: () => Promise<void>;
+  connectHardwareSerial: () => Promise<boolean>;
+  disconnectHardwareSerial: () => Promise<void>;
+  cancelHardwareSos: () => Promise<boolean>;
+  sendHardwareCommand: (cmd: string) => Promise<boolean>;
 }
 
 const SahayContext = createContext<SahayContextValue | null>(null);
@@ -803,11 +850,15 @@ export function SahayProvider({ children }: { children: ReactNode }) {
     });
   }, [commit]);
 
+  const hardwareTransportRef = useRef<HardwareTransport>("none");
+  const hardwareActiveSosRef = useRef<HardwareActiveSos | null>(null);
+
   const confirmCheckIn = useCallback(
     async (ok: boolean) => {
       const current = stateRef.current;
       const pending = current.pendingCheckIn;
       if (!current.user || !pending) return null;
+      const activeSos = hardwareActiveSosRef.current;
       if (ok) {
         const resolved = applyOkay(current);
         commit({
@@ -822,9 +873,26 @@ export function SahayProvider({ children }: { children: ReactNode }) {
             ),
           ),
         });
+        if (activeSos) {
+          hardwareActiveSosRef.current = null;
+          setHardwareActiveSos(null);
+          if (hardwareTransportRef.current === "ble" && bleAdapterRef.current?.isConnected()) {
+            void bleAdapterRef.current.sendSosCancel({ boot: activeSos.boot, id: activeSos.id });
+          } else if (hardwareTransportRef.current === "serial") {
+            void serialAdapterRef.current?.sendRaw("o");
+          }
+        }
         return null;
       }
-      return escalatePending(pending);
+      const event = await escalatePending(pending);
+      if (activeSos && event) {
+        if (hardwareTransportRef.current === "ble" && bleAdapterRef.current?.isConnected()) {
+          void bleAdapterRef.current.sendSosAck({ boot: activeSos.boot, id: activeSos.id });
+        } else if (hardwareTransportRef.current === "serial") {
+          void serialAdapterRef.current?.sendRaw("a");
+        }
+      }
+      return event;
     },
     [commit, escalatePending],
   );
@@ -1038,6 +1106,590 @@ export function SahayProvider({ children }: { children: ReactNode }) {
     state.user?.id,
   ]);
 
+  const serialAdapterRef = useRef<Esp32SerialAdapter | null>(null);
+  const bleAdapterRef = useRef<Esp32BleAdapter | null>(null);
+  const hardwareConnectedRef = useRef(false);
+  const [hardwareTransport, setHardwareTransport] = useState<HardwareTransport>("none");
+  const [hardwareStatus, setHardwareStatus] = useState<HardwareConnectionState>("disconnected");
+  const [hardwareMessage, setHardwareMessage] = useState<string | null>(null);
+  const [hardwareDeviceName, setHardwareDeviceName] = useState<string | null>(null);
+  const [hardwareFirmwareVersion, setHardwareFirmwareVersion] = useState<string | null>(null);
+  const [hardwareLastReceivedAt, setHardwareLastReceivedAt] = useState<string | null>(null);
+  const [hardwareDiagnostics, setHardwareDiagnostics] = useState<string[]>([]);
+  const [hardwareTelemetry, setHardwareTelemetry] = useState<HardwareTelemetryEvent | null>(null);
+  const [hardwareActiveSos, setHardwareActiveSos] = useState<HardwareActiveSos | null>(null);
+  const [hardwareLastCommandResult, setHardwareLastCommandResult] =
+    useState<HardwareCommandResultEvent | null>(null);
+  const [hardwareGpsAuthority, setHardwareGpsAuthority] = useState<HardwareGpsAuthority>({
+    status: "app_unavailable",
+    firmwareLocSource: null,
+    neo6mDiagnosticFix: false,
+    lastSentAt: null,
+  });
+
+  const pushHardwareLocation = useCallback(async (location: PhoneLocation) => {
+    if (!hardwareConnectedRef.current || !location.available) {
+      setHardwareGpsAuthority((prev) => ({
+        ...prev,
+        status: location.available ? "app_fresh" : "app_unavailable",
+      }));
+      return false;
+    }
+    let sent = false;
+    if (hardwareTransportRef.current === "ble" && bleAdapterRef.current?.isConnected()) {
+      sent = await bleAdapterRef.current.sendLocationUpdate(location);
+    } else if (hardwareTransportRef.current === "serial" && serialAdapterRef.current) {
+      sent = await serialAdapterRef.current.sendLocationUpdate(location);
+    }
+    setHardwareGpsAuthority((prev) => ({
+      ...prev,
+      status: "app_fresh",
+      lastSentAt: sent ? new Date().toISOString() : prev.lastSentAt,
+    }));
+    return sent;
+  }, []);
+
+  useEffect(() => {
+    if (hardwareStatus !== "connected") return;
+    let active = true;
+
+    const syncLocation = async () => {
+      const loc = await requestPhoneLocation();
+      if (!active) return;
+      const current = stateRef.current;
+      const deviceGps = loc.available ? "available" : "unavailable";
+      commit({
+        ...current,
+        location: loc,
+        device: {
+          ...current.device,
+          gpsStatus: deviceGps,
+        },
+      });
+      await pushHardwareLocation(loc);
+    };
+
+    void syncLocation();
+    const stopWatch = watchPhoneLocation((loc) => {
+      if (!active) return;
+      const current = stateRef.current;
+      const merged = locationAfterWatchUpdate(current.location, loc);
+      commit({
+        ...current,
+        location: merged,
+        device: {
+          ...current.device,
+          gpsStatus: merged.available ? "available" : "unavailable",
+        },
+      });
+      if (merged.available) {
+        void pushHardwareLocation(merged);
+      } else {
+        setHardwareGpsAuthority((prev) => ({ ...prev, status: "app_unavailable" }));
+      }
+    });
+
+    // Keep ESP32 App GPS within APP_GPS_MAX_AGE_MS (30 s) even when stationary
+    const heartbeat = window.setInterval(() => {
+      void syncLocation();
+    }, 15_000);
+
+    return () => {
+      active = false;
+      stopWatch();
+      window.clearInterval(heartbeat);
+    };
+  }, [commit, hardwareStatus, pushHardwareLocation]);
+
+  useEffect(() => {
+    if (hardwareStatus === "connected" && state.location.available) {
+      void pushHardwareLocation(state.location);
+    }
+  }, [hardwareStatus, pushHardwareLocation, state.location]);
+
+  const applyHardwareSensorState = useCallback(
+    (input: {
+      pattern: MotionPattern;
+      accelMagnitude?: number;
+      ax?: number;
+      ay?: number;
+      az?: number;
+      fw?: string;
+      recordActivityTitle?: string;
+      recordActivityDetail?: string;
+      evaluateIncident?: boolean;
+    }) => {
+      const current = stateRef.current;
+      const nowIso = new Date().toISOString();
+      const hasVectors =
+        typeof input.ax === "number" &&
+        typeof input.ay === "number" &&
+        typeof input.az === "number";
+      const nextOrientation = hasVectors
+        ? Math.abs(input.az!) >= Math.abs(input.ax!) &&
+          Math.abs(input.az!) >= Math.abs(input.ay!)
+          ? input.az! >= 0
+            ? "upright"
+            : "inverted"
+          : "tilted"
+        : current.device.sensor.orientation;
+
+      const device: DeviceStatus = {
+        ...current.device,
+        connectionStatus: "connected",
+        communicationStatus: "online",
+        gpsStatus: current.location.available ? "available" : "unavailable",
+        lastSeen: nowIso,
+        firmwareVersion: input.fw ?? hardwareFirmwareVersion ?? current.device.firmwareVersion,
+        sensor: {
+          motionPattern: input.pattern,
+          accelMagnitude:
+            typeof input.accelMagnitude === "number" && Number.isFinite(input.accelMagnitude)
+              ? input.accelMagnitude
+              : current.device.sensor.accelMagnitude,
+          orientation: nextOrientation,
+          sampledAt: nowIso,
+          simulated: true,
+        },
+      };
+
+      const next = withRisk({ ...current, device });
+      let nextPending = current.pendingCheckIn;
+
+      if (input.evaluateIncident && !hardwareActiveSosRef.current) {
+        const decision = incidentAction(
+          next.currentRisk.level,
+          current.settings.confirmBeforeEscalate,
+        );
+        const agent = decideResponse({
+          risk: next.currentRisk,
+          confirmBeforeEscalate: current.settings.confirmBeforeEscalate,
+        });
+        if (decision === "prompt") {
+          nextPending = {
+            id: createLocalId("checkin"),
+            reason: `${agent.reason} (${orientationFromAccel(
+              input.ax ?? 0,
+              input.ay ?? 0,
+              input.az ?? 1,
+            )})`,
+            motionPattern: input.pattern,
+            risk: next.currentRisk,
+            eventType: eventTypeFromMotion(input.pattern),
+            createdAt: nowIso,
+            expiresAt: new Date(
+              Date.now() +
+                (current.settings.checkInSeconds || CHECKIN_SECONDS_DEFAULT) * 1000,
+            ).toISOString(),
+            journeyId:
+              current.journey?.status === "active" ? current.journey.id : null,
+          };
+        } else if (decision === "notify") {
+          nextPending = null;
+        }
+        commit({
+          ...next,
+          pendingCheckIn: nextPending,
+          activity:
+            input.recordActivityTitle && current.user && current.settings.activityEnabled
+              ? prependActivity(
+                  current,
+                  createActivityEntry(
+                    current.user.id,
+                    input.recordActivityTitle,
+                    input.recordActivityDetail ?? "Received from physical ESP32 locket.",
+                    "device",
+                  ),
+                )
+              : current.activity,
+        });
+        if (decision === "notify" && current.user) {
+          void recordEvent({
+            type: eventTypeFromMotion(input.pattern),
+            confirmed: false,
+            motionPattern: input.pattern,
+            journeyId:
+              current.journey?.status === "active" ? current.journey.id : null,
+            forceNotify: true,
+          }).catch(() => undefined);
+        }
+        return;
+      }
+
+      commit({
+        ...next,
+        activity:
+          input.recordActivityTitle && current.user && current.settings.activityEnabled
+            ? prependActivity(
+                current,
+                createActivityEntry(
+                  current.user.id,
+                  input.recordActivityTitle,
+                  input.recordActivityDetail ?? "Received from physical ESP32 locket.",
+                  "device",
+                ),
+              )
+            : current.activity,
+      });
+    },
+    [commit, hardwareFirmwareVersion, recordEvent],
+  );
+
+  const handleHardwareEvent = useCallback(
+    (ev: ParsedHardwareEvent) => {
+      const nowIso = new Date().toISOString();
+      setHardwareLastReceivedAt(nowIso);
+
+      if ("locSource" in ev || "neo6mFix" in ev) {
+        setHardwareGpsAuthority((prev) => ({
+          ...prev,
+          firmwareLocSource:
+            "locSource" in ev && typeof ev.locSource === "string"
+              ? ev.locSource
+              : prev.firmwareLocSource,
+          neo6mDiagnosticFix:
+            "neo6mFix" in ev && typeof ev.neo6mFix === "boolean"
+              ? ev.neo6mFix
+              : prev.neo6mDiagnosticFix,
+        }));
+      }
+
+      if (ev.type === "system") {
+        if (ev.fw) setHardwareFirmwareVersion(ev.fw);
+        if (ev.dev) setHardwareDeviceName(ev.dev);
+        setHardwareDiagnostics((prev) =>
+          [`SYSTEM ${ev.status}${ev.fw ? ` (${ev.fw})` : ""}`, ...prev].slice(0, 25),
+        );
+        return;
+      }
+
+      if (ev.type === "command_result") {
+        setHardwareLastCommandResult(ev);
+        setHardwareDiagnostics((prev) =>
+          [
+            `CMD ${ev.command} #${ev.commandId}: ${ev.accepted ? "OK" : "ERR"} (${ev.reason})`,
+            ...prev,
+          ].slice(0, 25),
+        );
+        return;
+      }
+
+      if (ev.type === "sensor") {
+        setHardwareDiagnostics((prev) =>
+          [`SENSOR ${ev.name}: ${ev.status}`, ...prev].slice(0, 25),
+        );
+        return;
+      }
+
+      if (ev.type === "telemetry") {
+        setHardwareTelemetry(ev);
+        if (ev.dev) setHardwareDeviceName(ev.dev);
+        applyHardwareSensorState({
+          pattern: ev.label,
+          accelMagnitude: ev.aMag,
+          ax: ev.ax,
+          ay: ev.ay,
+          az: ev.az,
+        });
+        return;
+      }
+
+      if (ev.type === "status") {
+        if (ev.dev) setHardwareDeviceName(ev.dev);
+        applyHardwareSensorState({ pattern: ev.label });
+        return;
+      }
+
+      if (ev.type === "motion") {
+        if (ev.dev) setHardwareDeviceName(ev.dev);
+        const isIncident = ev.kind === "incident";
+        applyHardwareSensorState({
+          pattern: ev.label,
+          accelMagnitude: ev.accelMag,
+          evaluateIncident: isIncident,
+          recordActivityTitle: isIncident
+            ? `ESP32 motion incident: ${ev.label.replaceAll("_", " ")}`
+            : undefined,
+          recordActivityDetail: isIncident
+            ? `Live MPU6050 base score ${ev.baseScore ?? "--"}, source location ${
+                ev.locSource === "app" ? "App GPS" : "none"
+              }.`
+            : undefined,
+        });
+        return;
+      }
+
+      if (ev.type === "sos") {
+        if (ev.dev) setHardwareDeviceName(ev.dev);
+
+        if (ev.state === "pending") {
+          const nextSos: HardwareActiveSos = {
+            boot: ev.boot,
+            id: ev.id,
+            state: "pending",
+            source: ev.source,
+            countdownMs: ev.countdownMs,
+            acknowledged: false,
+          };
+          hardwareActiveSosRef.current = nextSos;
+          setHardwareActiveSos(nextSos);
+
+          const current = stateRef.current;
+          if (current.user) {
+            const pattern = current.device.sensor.motionPattern;
+            const timeoutMs =
+              ev.countdownMs && ev.countdownMs > 0
+                ? ev.countdownMs
+                : (current.settings.checkInSeconds || CHECKIN_SECONDS_DEFAULT) * 1000;
+            const eventType =
+              ev.source === "button" ? "MANUAL_SOS" : eventTypeFromMotion(pattern);
+            const projected = riskFromState(current);
+            commit({
+              ...current,
+              currentRisk: projected,
+              pendingCheckIn: {
+                id: createLocalId("checkin"),
+                reason:
+                  ev.source === "button"
+                    ? "Physical SOS button pressed on ESP32 locket. Confirm you are safe to cancel or escalate immediately."
+                    : `ESP32 detected ${ev.source.replaceAll("_", " ")}. Confirm you are safe to cancel the locket countdown.`,
+                motionPattern: pattern,
+                risk: projected,
+                eventType,
+                createdAt: nowIso,
+                expiresAt: new Date(Date.now() + timeoutMs).toISOString(),
+                journeyId:
+                  current.journey?.status === "active" ? current.journey.id : null,
+              },
+              activity: prependActivity(
+                current,
+                createActivityEntry(
+                  current.user.id,
+                  `Locket SOS pending (${ev.source})`,
+                  `SOS #${ev.id} countdown active on ESP32. Double-press button or tap I am okay to cancel.`,
+                  "sos",
+                ),
+              ),
+            });
+          }
+          return;
+        }
+
+        if (ev.state === "confirmed") {
+          const confirmedSos: HardwareActiveSos = {
+            boot: ev.boot,
+            id: ev.id,
+            state: "confirmed",
+            source: ev.source,
+            acknowledged: false,
+          };
+          hardwareActiveSosRef.current = confirmedSos;
+          setHardwareActiveSos(confirmedSos);
+
+          const current = stateRef.current;
+          const motionPattern = current.device.sensor.motionPattern;
+          const eventType: EventType =
+            ev.source === "button" ? "MANUAL_SOS" : eventTypeFromMotion(motionPattern);
+
+          void recordEvent({
+            type: eventType,
+            confirmed: ev.source === "button",
+            motionPattern,
+            journeyId:
+              current.journey?.status === "active" ? current.journey.id : null,
+            forceNotify: true,
+          }).then(async (recorded) => {
+            if (!recorded) return;
+            if (
+              hardwareTransportRef.current === "ble" &&
+              bleAdapterRef.current?.isConnected()
+            ) {
+              const ack = await bleAdapterRef.current.sendSosAck({
+                boot: ev.boot,
+                id: ev.id,
+              });
+              if (ack.sent && hardwareActiveSosRef.current?.id === ev.id) {
+                const updated = { ...confirmedSos, acknowledged: true };
+                hardwareActiveSosRef.current = updated;
+                setHardwareActiveSos(updated);
+              }
+            } else if (hardwareTransportRef.current === "serial") {
+              await serialAdapterRef.current?.sendRaw("a");
+            }
+          });
+          return;
+        }
+
+        if (
+          ev.state === "cancelled" ||
+          ev.state === "false_alarm" ||
+          ev.state === "closed"
+        ) {
+          hardwareActiveSosRef.current = null;
+          setHardwareActiveSos(null);
+          const current = stateRef.current;
+          const resolved = current.pendingCheckIn ? applyOkay(current) : current;
+          commit({
+            ...resolved,
+            pendingCheckIn: null,
+            activity: current.user
+              ? prependActivity(
+                  resolved,
+                  createActivityEntry(
+                    current.user.id,
+                    `Locket SOS ${ev.state.replaceAll("_", " ")}`,
+                    `Hardware SOS #${ev.id} was cleared (${ev.state.replaceAll("_", " ")}).`,
+                    "checkin",
+                  ),
+                )
+              : resolved.activity,
+          });
+        }
+      }
+    },
+    [applyHardwareSensorState, commit, recordEvent],
+  );
+
+  const resetHardwareRuntimeState = useCallback(() => {
+    hardwareConnectedRef.current = false;
+    hardwareTransportRef.current = "none";
+    hardwareActiveSosRef.current = null;
+    setHardwareTransport("none");
+    setHardwareDeviceName(null);
+    setHardwareFirmwareVersion(null);
+    setHardwareTelemetry(null);
+    setHardwareActiveSos(null);
+    setHardwareLastCommandResult(null);
+    setHardwareGpsAuthority({
+      status: stateRef.current.location.available ? "app_fresh" : "app_unavailable",
+      firmwareLocSource: null,
+      neo6mDiagnosticFix: false,
+      lastSentAt: null,
+    });
+  }, []);
+
+  const disconnectHardwareBle = useCallback(async () => {
+    await bleAdapterRef.current?.disconnect();
+    resetHardwareRuntimeState();
+    setHardwareStatus("disconnected");
+    setHardwareMessage("BLE disconnected");
+    simulateConnection("disconnected");
+  }, [resetHardwareRuntimeState, simulateConnection]);
+
+  const disconnectHardwareSerial = useCallback(async () => {
+    await serialAdapterRef.current?.disconnect();
+    resetHardwareRuntimeState();
+    setHardwareStatus("disconnected");
+    setHardwareMessage("USB Serial disconnected");
+    simulateConnection("disconnected");
+  }, [resetHardwareRuntimeState, simulateConnection]);
+
+  const connectHardwareBle = useCallback(async () => {
+    if (hardwareTransportRef.current === "serial") {
+      await serialAdapterRef.current?.disconnect();
+    }
+    if (!bleAdapterRef.current) {
+      bleAdapterRef.current = new Esp32BleAdapter();
+    }
+    hardwareTransportRef.current = "ble";
+    setHardwareTransport("ble");
+    const ok = await bleAdapterRef.current.connect({
+      onDeviceInfo: (info) => {
+        setHardwareDeviceName(info.name);
+      },
+      onState: (nextState, msg) => {
+        setHardwareStatus(nextState);
+        setHardwareMessage(msg ?? null);
+        if (nextState === "disconnected" || nextState === "error" || nextState === "unsupported") {
+          resetHardwareRuntimeState();
+          simulateConnection("disconnected");
+        } else if (nextState === "connected") {
+          hardwareConnectedRef.current = true;
+          hardwareTransportRef.current = "ble";
+          setHardwareTransport("ble");
+          simulateConnection("connected");
+        }
+      },
+      onEvent: handleHardwareEvent,
+      onDiagnostic: (line) => {
+        setHardwareDiagnostics((prev) => [line, ...prev].slice(0, 25));
+      },
+    });
+    if (ok && stateRef.current.location.available) {
+      await pushHardwareLocation(stateRef.current.location);
+    }
+    return ok;
+  }, [handleHardwareEvent, pushHardwareLocation, resetHardwareRuntimeState, simulateConnection]);
+
+  const connectHardwareSerial = useCallback(async () => {
+    if (hardwareTransportRef.current === "ble") {
+      await bleAdapterRef.current?.disconnect();
+    }
+    if (!serialAdapterRef.current) {
+      serialAdapterRef.current = new Esp32SerialAdapter();
+    }
+    hardwareTransportRef.current = "serial";
+    setHardwareTransport("serial");
+    const ok = await serialAdapterRef.current.connect({
+      onState: (nextState, msg) => {
+        setHardwareStatus(nextState);
+        setHardwareMessage(msg ?? null);
+        if (nextState === "disconnected" || nextState === "error" || nextState === "unsupported") {
+          resetHardwareRuntimeState();
+          simulateConnection("disconnected");
+        } else if (nextState === "connected") {
+          hardwareConnectedRef.current = true;
+          hardwareTransportRef.current = "serial";
+          setHardwareTransport("serial");
+          simulateConnection("connected");
+        }
+      },
+      onEvent: handleHardwareEvent,
+      onDiagnostic: (line) => {
+        setHardwareDiagnostics((prev) => [line, ...prev].slice(0, 25));
+      },
+    });
+    if (ok && stateRef.current.location.available) {
+      await pushHardwareLocation(stateRef.current.location);
+    }
+    return ok;
+  }, [handleHardwareEvent, pushHardwareLocation, resetHardwareRuntimeState, simulateConnection]);
+
+  const cancelHardwareSos = useCallback(async () => {
+    const active = hardwareActiveSosRef.current;
+    const current = stateRef.current;
+    if (current.pendingCheckIn) {
+      const resolved = applyOkay(current);
+      commit({ ...resolved, pendingCheckIn: null });
+    }
+    if (!active) return false;
+    let sent = false;
+    if (hardwareTransportRef.current === "ble" && bleAdapterRef.current?.isConnected()) {
+      const res = await bleAdapterRef.current.sendSosCancel({
+        boot: active.boot,
+        id: active.id,
+      });
+      sent = res.sent;
+    } else if (hardwareTransportRef.current === "serial") {
+      sent = Boolean(await serialAdapterRef.current?.sendRaw("o"));
+    }
+    if (sent) {
+      hardwareActiveSosRef.current = null;
+      setHardwareActiveSos(null);
+    }
+    return sent;
+  }, [commit]);
+
+  const sendHardwareCommand = useCallback(async (cmd: string) => {
+    if (hardwareTransportRef.current === "ble" && bleAdapterRef.current?.isConnected()) {
+      return bleAdapterRef.current.sendRawLine(cmd);
+    }
+    if (hardwareTransportRef.current === "serial" && serialAdapterRef.current) {
+      return serialAdapterRef.current.sendRaw(cmd);
+    }
+    return false;
+  }, []);
+
   const value = useMemo<SahayContextValue>(
     () => ({
       state,
@@ -1068,6 +1720,23 @@ export function SahayProvider({ children }: { children: ReactNode }) {
       markNotificationsRead,
       updateSettings,
       setActivityEnabled,
+      hardwareTransport,
+      hardwareStatus,
+      hardwareMessage,
+      hardwareDeviceName,
+      hardwareFirmwareVersion,
+      hardwareLastReceivedAt,
+      hardwareDiagnostics,
+      hardwareTelemetry,
+      hardwareActiveSos,
+      hardwareGpsAuthority,
+      hardwareLastCommandResult,
+      connectHardwareBle,
+      disconnectHardwareBle,
+      connectHardwareSerial,
+      disconnectHardwareSerial,
+      cancelHardwareSos,
+      sendHardwareCommand,
     }),
     [
       state,
@@ -1098,6 +1767,23 @@ export function SahayProvider({ children }: { children: ReactNode }) {
       markNotificationsRead,
       updateSettings,
       setActivityEnabled,
+      hardwareTransport,
+      hardwareStatus,
+      hardwareMessage,
+      hardwareDeviceName,
+      hardwareFirmwareVersion,
+      hardwareLastReceivedAt,
+      hardwareDiagnostics,
+      hardwareTelemetry,
+      hardwareActiveSos,
+      hardwareGpsAuthority,
+      hardwareLastCommandResult,
+      connectHardwareBle,
+      disconnectHardwareBle,
+      connectHardwareSerial,
+      disconnectHardwareSerial,
+      cancelHardwareSos,
+      sendHardwareCommand,
     ],
   );
 
