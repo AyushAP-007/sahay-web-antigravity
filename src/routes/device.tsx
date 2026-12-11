@@ -1,10 +1,12 @@
 import type { ComponentType } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
+  Activity,
   ArrowUpRight,
   Ban,
   Battery,
   BatteryCharging,
+  Bluetooth,
   Clock,
   Code,
   Cpu,
@@ -13,6 +15,8 @@ import {
   Link as LinkIcon,
   MapPin,
   Radio,
+  ShieldAlert,
+  Usb,
   Watch,
 } from "lucide-react";
 import { RequireUser } from "@/components/sahay/guard";
@@ -48,25 +52,218 @@ function DevicePage() {
 }
 
 function DeviceScreen() {
-  const { state, simulateConnection, simulateBattery, simulateGps, simulateMotion } =
-    useSahay();
+  const {
+    state,
+    simulateConnection,
+    simulateBattery,
+    simulateGps,
+    simulateMotion,
+    hardwareTransport,
+    hardwareStatus,
+    hardwareMessage,
+    hardwareDeviceName,
+    hardwareFirmwareVersion,
+    hardwareLastReceivedAt,
+    hardwareDiagnostics,
+    hardwareTelemetry,
+    hardwareActiveSos,
+    hardwareGpsAuthority,
+    hardwareLastCommandResult,
+    rollingMotionCount,
+    hardwareHealthWarning,
+    connectHardwareBle,
+    disconnectHardwareBle,
+    connectHardwareSerial,
+    disconnectHardwareSerial,
+    cancelHardwareSos,
+  } = useSahay();
   const { device } = state;
+  const isHardwareConnected = hardwareStatus === "connected";
+  const transportLabel =
+    hardwareTransport === "ble"
+      ? "BLE"
+      : hardwareTransport === "serial"
+        ? "USB Serial"
+        : null;
   const batteryTone =
     device.battery <= 20 ? "danger" : device.battery <= 40 ? "warning" : "success";
+
+  const handleDisconnect = async () => {
+    if (hardwareTransport === "ble") {
+      await disconnectHardwareBle();
+    } else {
+      await disconnectHardwareSerial();
+    }
+  };
 
   return (
     <SahayShell
       title="Device status"
-      subtitle="Demo locket — ESP32 is not paired."
+      subtitle={
+        isHardwareConnected
+          ? `Hardware paired — ${hardwareDeviceName ?? "ESP32 locket"} (${transportLabel}).`
+          : "Demo locket — ESP32 is not paired."
+      }
       tabbed={false}
       backTo="/"
     >
-      <div className="flex items-center gap-2.5 rounded-[13px] bg-warning-soft p-3">
-        <Cpu className="size-4 shrink-0 text-warning" />
-        <p className="flex-1 text-xs font-semibold leading-[1.5] text-warning">
-          Simulation Mode — Physical locket not connected.
+      <div
+        className={`flex items-center gap-2.5 rounded-[13px] p-3 ${
+          isHardwareConnected ? "bg-success-soft" : "bg-warning-soft"
+        }`}
+      >
+        <Cpu
+          className={`size-4 shrink-0 ${
+            isHardwareConnected ? "text-success" : "text-warning"
+          }`}
+        />
+        <p
+          className={`flex-1 text-xs font-semibold leading-[1.5] ${
+            isHardwareConnected ? "text-success" : "text-warning"
+          }`}
+        >
+          {isHardwareConnected
+            ? `Hardware Mode — ${hardwareDeviceName ?? "ESP32"} connected via ${transportLabel}.`
+            : "Simulation Mode — Physical locket not connected."}
         </p>
       </div>
+
+      <Panel className="gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-sm font-semibold text-fg">
+              ESP32 Hardware Link{hardwareDeviceName ? ` · ${hardwareDeviceName}` : ""}
+            </p>
+            <p className="text-[11px] text-muted-fg">
+              {hardwareMessage ??
+                "Pair SAHAY locket wirelessly over BLE or via USB Serial (Chrome/Edge)."}
+            </p>
+          </div>
+          <Badge tone={isHardwareConnected ? "success" : "neutral"}>
+            {hardwareStatus}
+          </Badge>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {isHardwareConnected ? (
+            <Button
+              size="compact"
+              variant="outline"
+              onClick={() => void handleDisconnect()}
+            >
+              Disconnect {transportLabel ?? "ESP32"}
+            </Button>
+          ) : (
+            <>
+              <Button
+                size="compact"
+                onClick={() => void connectHardwareBle()}
+              >
+                <Bluetooth className="size-4" />
+                Connect ESP32 (BLE)
+              </Button>
+              <Button
+                size="compact"
+                variant="outline"
+                onClick={() => void connectHardwareSerial()}
+              >
+                <Usb className="size-4" />
+                Connect ESP32 (USB Serial)
+              </Button>
+            </>
+          )}
+        </div>
+
+        {hardwareActiveSos ? (
+          <div className="flex items-center justify-between gap-2 rounded-[13px] bg-danger-soft p-2.5">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="size-4 shrink-0 text-danger" />
+              <div>
+                <p className="text-xs font-semibold text-danger">
+                  Hardware SOS #{hardwareActiveSos.id} ({hardwareActiveSos.state})
+                </p>
+                <p className="text-[11px] text-muted-fg">
+                  Source: {hardwareActiveSos.source}
+                  {hardwareActiveSos.acknowledged ? " · App ACK sent" : ""}
+                </p>
+              </div>
+            </div>
+            <Button
+              size="compact"
+              variant="danger"
+              onClick={() => void cancelHardwareSos()}
+            >
+              {hardwareActiveSos.cancelRequested ? "Cancelling..." : "I am okay / Cancel SOS"}
+            </Button>
+          </div>
+        ) : null}
+
+        {hardwareHealthWarning ? (
+          <div className="rounded-[13px] bg-warning-soft p-2.5 text-[11px] font-semibold text-warning">
+            {hardwareHealthWarning}
+          </div>
+        ) : null}
+
+        {isHardwareConnected ? (
+          <div className="grid grid-cols-2 gap-2 rounded-[13px] bg-muted p-2.5 text-[11px]">
+            <div>
+              <p className="text-muted-fg">Emergency GPS source</p>
+              <p className="font-semibold text-fg">
+                {hardwareGpsAuthority.status === "app_fresh"
+                  ? "App GPS (authoritative)"
+                  : "App GPS unavailable"}
+              </p>
+            </div>
+            <div>
+              <p className="text-muted-fg">Rolling abnormal window (60s)</p>
+              <p className="font-semibold text-fg">
+                {rollingMotionCount} / 3 qualifying incidents
+              </p>
+            </div>
+          </div>
+        ) : null}
+
+        {hardwareTelemetry ? (
+          <div className="flex flex-col gap-1.5 rounded-[13px] bg-muted p-2.5 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1 font-semibold text-fg">
+                <Activity className="size-3.5 text-primary" />
+                Live MPU6050 Telemetry
+              </span>
+              <span className="tabular-nums text-muted-fg">
+                {motionLabel(hardwareTelemetry.label)} · base {hardwareTelemetry.baseScore ?? "--"}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 tabular-nums text-muted-fg">
+              <span>|a|: {hardwareTelemetry.aMag.toFixed(2)} g</span>
+              <span>|w|: {hardwareTelemetry.gMag.toFixed(1)} dps</span>
+              <span>Temp: {hardwareTelemetry.tempC?.toFixed(1) ?? "--"} C</span>
+              <span>Dyn: {hardwareTelemetry.dyn?.toFixed(2) ?? "--"} g</span>
+              <span>RMS: {hardwareTelemetry.rms?.toFixed(2) ?? "--"} g</span>
+              <span>Still: {hardwareTelemetry.still ? "yes" : "no"}</span>
+            </div>
+          </div>
+        ) : null}
+
+        {hardwareLastCommandResult ? (
+          <p className="text-[11px] text-muted-fg">
+            Last command ({hardwareLastCommandResult.command}):{" "}
+            {hardwareLastCommandResult.accepted ? "accepted" : "rejected"} —{" "}
+            {hardwareLastCommandResult.reason}
+          </p>
+        ) : null}
+        {hardwareLastReceivedAt ? (
+          <p className="text-[11px] text-muted-fg">
+            Last hardware packet: {formatSahayDate(hardwareLastReceivedAt)}
+          </p>
+        ) : null}
+        {hardwareDiagnostics.length > 0 ? (
+          <div className="max-h-24 overflow-y-auto rounded-lg bg-muted p-2 font-mono text-[10px] text-muted-fg">
+            {hardwareDiagnostics.slice(0, 5).map((line, i) => (
+              <div key={i}>{line}</div>
+            ))}
+          </div>
+        ) : null}
+      </Panel>
 
       <Panel className="gap-3.5">
         <div className="mb-0.5 flex items-center gap-2.5">
@@ -74,11 +271,18 @@ function DeviceScreen() {
             <Watch className="size-5" />
           </StatusIcon>
           <div className="flex-1">
-            <p className="text-sm font-semibold text-fg">Sahay safety locket</p>
-            <p className="text-[11px] text-muted-fg">{device.id}</p>
+            <p className="text-sm font-semibold text-fg">
+              {hardwareDeviceName ?? "Sahay safety locket"}
+            </p>
+            <p className="text-[11px] text-muted-fg">
+              {hardwareDeviceName ?? device.id}
+            </p>
           </div>
-          <Badge tone="info" className="shrink-0 whitespace-nowrap">
-            Demo
+          <Badge
+            tone={isHardwareConnected ? "success" : "info"}
+            className="shrink-0 whitespace-nowrap"
+          >
+            {isHardwareConnected ? transportLabel ?? "Hardware" : "Demo"}
           </Badge>
         </div>
         <div className="flex flex-col gap-2.5 rounded-[13px] bg-muted p-3">
@@ -97,22 +301,32 @@ function DeviceScreen() {
           icon={LinkIcon}
           label="Connection"
           value={
-            device.connectionStatus === "connected"
-              ? "Connected · simulated"
-              : "Disconnected"
+            isHardwareConnected
+              ? `Connected · ${transportLabel}`
+              : device.connectionStatus === "connected"
+                ? "Connected · simulated"
+                : "Disconnected"
           }
           tone={device.connectionStatus === "connected" ? "success" : "warning"}
         />
         <StatusLine
           icon={MapPin}
           label="Device GPS"
-          value={`${device.gpsStatus} · simulated`}
+          value={
+            isHardwareConnected
+              ? `${hardwareGpsAuthority.status === "app_fresh" ? "available" : "unavailable"} · App GPS`
+              : `${device.gpsStatus} · simulated`
+          }
           tone={device.gpsStatus === "available" ? "success" : "warning"}
         />
         <StatusLine
           icon={Radio}
           label="Communication"
-          value={`${device.communicationStatus} · simulated`}
+          value={
+            isHardwareConnected
+              ? `${device.communicationStatus} · ${transportLabel}`
+              : `${device.communicationStatus} · simulated`
+          }
           tone={device.communicationStatus === "online" ? "success" : "warning"}
         />
         <StatusLine
@@ -124,14 +338,21 @@ function DeviceScreen() {
               : "Not seen in this demo"
           }
         />
-        <StatusLine icon={Code} label="Firmware" value={device.firmwareVersion} />
+        <StatusLine
+          icon={Code}
+          label="Firmware"
+          value={hardwareFirmwareVersion ?? device.firmwareVersion}
+        />
       </Panel>
 
       <Panel className="gap-3">
-        <SectionTitle title="Simulated motion" />
+        <SectionTitle
+          title={device.sensor.simulated ? "Simulated motion" : "Live ESP32 motion"}
+        />
         <HelperText>
-          These patterns stand in for MPU6050 samples. They feed the prototype
-          risk rules. They are not live sensor data.
+          {device.sensor.simulated
+            ? "These patterns stand in for MPU6050 samples. They feed the prototype risk rules. They are not live sensor data."
+            : `Live motion classification (${device.sensor.source ?? transportLabel ?? "ESP32"}) feeding the Risk Engine. Selecting a simulation button below switches back to demo patterns.`}
         </HelperText>
         <div className="flex items-center justify-between rounded-[13px] bg-muted px-3 py-2.5">
           <p className="text-xs font-semibold text-fg">

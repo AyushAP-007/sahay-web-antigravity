@@ -40,6 +40,8 @@ export function signalSourceLabel(source: RiskFactor["source"]): string {
   switch (source) {
     case "simulated_motion":
       return "simulated motion";
+    case "hardware_motion":
+      return "ESP32 locket motion";
     case "browser_gps":
       return "browser GPS";
     case "journey":
@@ -48,6 +50,8 @@ export function signalSourceLabel(source: RiskFactor["source"]): string {
       return "the clock";
     case "simulated_device":
       return "the simulated locket";
+    case "hardware_device":
+      return "the ESP32 locket";
     case "user":
       return "your confirmation";
   }
@@ -71,18 +75,24 @@ export function computeRisk(input: {
   journey: Journey | null;
   nightRiskBoost: boolean;
   lowBattery: boolean;
+  motionSimulated?: boolean;
+  deviceSimulated?: boolean;
   userConfirmedOk?: boolean;
   now?: number;
 }): RiskSnapshot {
   const factors: RiskFactor[] = [];
+  const motionSimulated = input.motionSimulated ?? true;
+  const deviceSimulated = input.deviceSimulated ?? true;
   const motionPoints = MOTION_BASE[input.motion];
   factors.push(
     factor(
       "motion",
-      `Simulated motion: ${motionLabel(input.motion)}`,
-      "This pattern comes from the demonstration controls or the Simulation Lab. It is not a reading from a physical locket.",
+      `${motionSimulated ? "Simulated" : "ESP32"} motion: ${motionLabel(input.motion)}`,
+      motionSimulated
+        ? "This pattern comes from the demonstration controls or the Simulation Lab. It is not a reading from a physical locket."
+        : "This motion classification came from the connected ESP32 MPU6050 locket.",
       motionPoints,
-      "simulated_motion",
+      motionSimulated ? "simulated_motion" : "hardware_motion",
       "contribution",
     ),
   );
@@ -142,10 +152,12 @@ export function computeRisk(input: {
     factors.push(
       factor(
         "battery",
-        "Simulated locket battery is low",
-        "The demonstration battery control is at or below 20%. This is not a reading from a physical device.",
+        deviceSimulated ? "Simulated locket battery is low" : "Locket battery is low",
+        deviceSimulated
+          ? "The demonstration battery control is at or below 20%. This is not a reading from a physical device."
+          : "Device battery indicator is at or below 20%.",
         4,
-        "simulated_device",
+        deviceSimulated ? "simulated_device" : "hardware_device",
         "contribution",
       ),
     );
@@ -153,10 +165,12 @@ export function computeRisk(input: {
     factors.push(
       factor(
         "battery",
-        "Simulated battery",
-        "The demonstration battery is above 20%, so nothing is added.",
+        deviceSimulated ? "Simulated battery" : "Locket battery",
+        deviceSimulated
+          ? "The demonstration battery is above 20%, so nothing is added."
+          : "Locket battery indicator is above 20%, so nothing is added.",
         0,
-        "simulated_device",
+        deviceSimulated ? "simulated_device" : "hardware_device",
         "inactive",
       ),
     );
@@ -181,9 +195,11 @@ export function computeRisk(input: {
         factor(
           "running",
           "Running during the journey",
-          "Simulated running while a journey is active.",
+          motionSimulated
+            ? "Simulated running while a journey is active."
+            : "ESP32 detected running while a journey is active.",
           8,
-          "simulated_motion",
+          motionSimulated ? "simulated_motion" : "hardware_motion",
           "contribution",
         ),
       );
@@ -192,9 +208,11 @@ export function computeRisk(input: {
         factor(
           "running",
           "Running during the journey",
-          "The simulated motion is not running, so this amount is not added.",
+          motionSimulated
+            ? "The simulated motion is not running, so this amount is not added."
+            : "Current ESP32 motion is not running, so this amount is not added.",
           0,
-          "simulated_motion",
+          motionSimulated ? "simulated_motion" : "hardware_motion",
           "inactive",
         ),
       );
@@ -337,6 +355,8 @@ export function riskFromState(
     journey: state.journey,
     nightRiskBoost: state.settings.nightRiskBoost,
     lowBattery: state.device.battery <= 20,
+    motionSimulated: state.device.sensor.simulated,
+    deviceSimulated: state.device.simulationMode,
     userConfirmedOk: extras?.userConfirmedOk,
     now,
   });
@@ -371,6 +391,13 @@ export function readiness(state: SahayState): {
       ready: false,
       label: "Almost ready",
       detail: "Phone location has not been checked yet.",
+    };
+  }
+  if (!state.device.simulationMode && state.device.connectionStatus === "connected") {
+    return {
+      ready: true,
+      label: "Hardware linked",
+      detail: "Contacts, phone location, and ESP32 hardware are connected.",
     };
   }
   return {

@@ -43,7 +43,7 @@ import {
 import { RiskMeter } from "@/components/sahay/risk-meter";
 import { useSahay } from "@/lib/sahay/context";
 import { eventLabel, readiness } from "@/lib/sahay/safety";
-import { formatSahayDate, triggerRealSOS } from "@/lib/sahay/services";
+import { formatSahayDate } from "@/lib/sahay/services";
 
 export const Route = createFileRoute("/")({ component: IndexPage });
 
@@ -258,12 +258,31 @@ function AuthScreen() {
 }
 
 function HomeScreen() {
-  const { state, runTestSOS } = useSahay();
+  const {
+    state,
+    runTestSOS,
+    triggerManualSos,
+    markSosFalseAlarm,
+    resolveActiveSos,
+    hardwareStatus,
+    hardwareDeviceName,
+  } = useSahay();
   const navigate = useNavigate();
   const [running, setRunning] = useState(false);
+  const [manualBusy, setManualBusy] = useState(false);
   const [testOpen, setTestOpen] = useState(false);
   const [realOpen, setRealOpen] = useState(false);
   const [realMessage, setRealMessage] = useState("");
+  const activeGlobalSos = state.globalSos ?? null;
+  const falseAlarmWindowRemainingSec =
+    activeGlobalSos?.phase === "dispatched" && activeGlobalSos.falseAlarmWindowEndsAt
+      ? Math.max(
+          0,
+          Math.ceil(
+            (Date.parse(activeGlobalSos.falseAlarmWindowEndsAt) - Date.now()) / 1000,
+          ),
+        )
+      : 0;
   const firstName = state.user?.name.trim().split(/\s+/)[0] ?? "there";
   const hour = new Date().getHours();
   const greeting =
@@ -281,16 +300,21 @@ function HomeScreen() {
   const activeJourney =
     state.journey && state.journey.status === "active" ? state.journey : null;
 
-  const handleRealSOS = () => {
+  const handleRealSOS = async () => {
+    if (manualBusy) return;
+    setManualBusy(true);
     try {
-      triggerRealSOS();
+      const event = await triggerManualSos();
+      await navigate({ to: "/event/$id", params: { id: event.id } });
     } catch (error) {
       setRealMessage(
         error instanceof Error
           ? error.message
-          : "No locket hardware is connected.",
+          : "Unable to dispatch manual SOS.",
       );
       setRealOpen(true);
+    } finally {
+      setManualBusy(false);
     }
   };
 
@@ -359,7 +383,9 @@ function HomeScreen() {
               SAFETY STATUS
             </p>
             <p className="font-display text-[21px] font-semibold tracking-[-0.02em]">
-              Simulation mode
+              {hardwareStatus === "connected"
+                ? `Hardware linked (${hardwareDeviceName ?? "ESP32"})`
+                : "Simulation mode"}
             </p>
           </div>
           <span className="flex size-[42px] items-center justify-center rounded-[15px] bg-primary-fg/20">
@@ -367,28 +393,62 @@ function HomeScreen() {
           </span>
         </div>
         <p className="max-w-[310px] text-xs leading-[1.5] text-primary-fg/85">
-          TEST SOS records an event on this device. Real emergency services are
-          not contacted.
+          {hardwareStatus === "connected"
+            ? "Manual SOS dispatches immediately through the global incident manager (no 30 s wait)."
+            : "Manual SOS records an immediate incident and opens SMS compose options when contacts exist (browser cannot auto-send SMS without a backend)."}
         </p>
         <div className="h-px bg-primary-fg/20" />
         <div className="flex items-center gap-3">
           <div className="flex-1">
-            <p className="text-xs font-bold tracking-widest">REAL SOS</p>
+            <p className="text-xs font-bold tracking-widest">MANUAL SOS</p>
             <p className="text-[11px] leading-4 text-inverse-muted">
-              Hardware not connected
+              {hardwareStatus === "connected"
+                ? "Immediate dispatch · synced with locket"
+                : "Immediate dispatch · browser prototype"}
             </p>
           </div>
           <button
             type="button"
+            disabled={manualBusy}
             data-testid="real-sos-unavailable"
-            aria-label="Real SOS unavailable"
-            onClick={handleRealSOS}
-            className="flex size-[61px] items-center justify-center rounded-full border-2 border-primary-fg/50 text-base font-bold tracking-widest"
+            aria-label="Trigger Manual SOS"
+            onClick={() => void handleRealSOS()}
+            className="flex size-[61px] items-center justify-center rounded-full border-2 border-primary-fg/50 text-base font-bold tracking-widest disabled:opacity-60"
           >
             SOS
           </button>
         </div>
       </Panel>
+
+      {activeGlobalSos && activeGlobalSos.phase === "dispatched" ? (
+        <Panel className="gap-2.5 bg-danger-soft shadow-none">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-danger">
+              Active Dispatched SOS · {activeGlobalSos.id}
+            </p>
+            <Badge tone="danger">{activeGlobalSos.dispatchStatus.replaceAll("_", " ")}</Badge>
+          </div>
+          <p className="text-[11px] leading-4 text-fg">{activeGlobalSos.dispatchSummary}</p>
+          <div className="flex flex-wrap gap-2">
+            {falseAlarmWindowRemainingSec > 0 ? (
+              <Button
+                size="compact"
+                variant="secondary"
+                onClick={() => void markSosFalseAlarm("app")}
+              >
+                Mark False Alarm ({Math.ceil(falseAlarmWindowRemainingSec / 60)}m window)
+              </Button>
+            ) : null}
+            <Button
+              size="compact"
+              variant="outline"
+              onClick={() => void resolveActiveSos()}
+            >
+              Resolve Incident
+            </Button>
+          </div>
+        </Panel>
+      ) : null}
 
       <Panel className="gap-3.5">
         <div className="flex items-center gap-2.5">

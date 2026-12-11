@@ -6,10 +6,13 @@ import type {
   DeviceStatus,
   EmergencyContact,
   EmergencyEvent,
+  EventSource,
   EventType,
+  GlobalSosCorrectionRecord,
   MotionPattern,
   NotificationStatus,
   PhoneLocation,
+  RecipientDeliveryRecord,
   ResponseAction,
   RiskLevel,
   SensorSnapshot,
@@ -235,10 +238,28 @@ export function createEmergencyEvent(input: {
   motionPattern: MotionPattern | null;
   journeyId: string | null;
   confirmed: boolean | null;
+  source?: EventSource;
+  incidentId?: string | null;
+  notificationStatus?: NotificationStatus;
+  notificationSummary?: string;
+  recipientDeliveries?: RecipientDeliveryRecord[];
+  correction?: GlobalSosCorrectionRecord | null;
 }): EmergencyEvent {
-  const notification = simulateContactDelivery(
-    input.responseAction === "notify_contacts" ? input.enabledContacts : 0,
-  );
+  const derivedSource: EventSource =
+    input.source ??
+    (!input.device.simulationMode
+      ? input.device.transport === "ble"
+        ? "esp32_ble"
+        : input.device.transport === "serial"
+          ? "esp32_serial"
+          : "phone"
+      : "phone");
+  const notification =
+    input.notificationStatus && input.notificationSummary
+      ? { status: input.notificationStatus, summary: input.notificationSummary }
+      : simulateContactDelivery(
+          input.responseAction === "notify_contacts" ? input.enabledContacts : 0,
+        );
   const withheld =
     input.responseAction !== "notify_contacts"
       ? {
@@ -259,7 +280,7 @@ export function createEmergencyEvent(input: {
     accuracy: input.location.accuracy,
     locationAvailable: input.location.available,
     enabledContactCount: input.enabledContacts,
-    source: "phone",
+    source: derivedSource,
     deviceStatus: { ...input.device },
     notificationStatus: withheld.status,
     notificationSummary: withheld.summary,
@@ -270,6 +291,9 @@ export function createEmergencyEvent(input: {
     motionPattern: input.motionPattern,
     journeyId: input.journeyId,
     confirmed: input.confirmed,
+    incidentId: input.incidentId ?? null,
+    recipientDeliveries: input.recipientDeliveries,
+    correction: input.correction ?? null,
   };
 }
 
