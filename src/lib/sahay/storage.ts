@@ -144,8 +144,20 @@ function hydrateEvent(
       ? {
           ...fallbackDevice,
           ...event.deviceStatus,
-          simulationMode: true,
-          sensor: event.deviceStatus.sensor ?? fallbackDevice.sensor,
+          simulationMode:
+            typeof event.deviceStatus.simulationMode === "boolean"
+              ? event.deviceStatus.simulationMode
+              : true,
+          sensor: event.deviceStatus.sensor
+            ? {
+                ...fallbackDevice.sensor,
+                ...event.deviceStatus.sensor,
+                simulated:
+                  typeof event.deviceStatus.sensor.simulated === "boolean"
+                    ? event.deviceStatus.sensor.simulated
+                    : true,
+              }
+            : fallbackDevice.sensor,
         }
       : fallbackDevice,
     notificationStatus: event.notificationStatus ?? "pending",

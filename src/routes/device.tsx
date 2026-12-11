@@ -190,7 +190,7 @@ function DeviceScreen() {
               variant="danger"
               onClick={() => void cancelHardwareSos()}
             >
-              Cancel SOS
+              {hardwareActiveSos.cancelRequested ? "Cancelling..." : "I am okay / Cancel SOS"}
             </Button>
           </div>
         ) : null}
@@ -340,10 +340,13 @@ function DeviceScreen() {
       </Panel>
 
       <Panel className="gap-3">
-        <SectionTitle title="Simulated motion" />
+        <SectionTitle
+          title={device.sensor.simulated ? "Simulated motion" : "Live ESP32 motion"}
+        />
         <HelperText>
-          These patterns stand in for MPU6050 samples. They feed the prototype
-          risk rules. They are not live sensor data.
+          {device.sensor.simulated
+            ? "These patterns stand in for MPU6050 samples. They feed the prototype risk rules. They are not live sensor data."
+            : `Live motion classification (${device.sensor.source ?? transportLabel ?? "ESP32"}) feeding the Risk Engine. Selecting a simulation button below switches back to demo patterns.`}
         </HelperText>
         <div className="flex items-center justify-between rounded-[13px] bg-muted px-3 py-2.5">
           <p className="text-xs font-semibold text-fg">

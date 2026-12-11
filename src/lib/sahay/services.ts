@@ -6,6 +6,7 @@ import type {
   DeviceStatus,
   EmergencyContact,
   EmergencyEvent,
+  EventSource,
   EventType,
   MotionPattern,
   NotificationStatus,
@@ -235,7 +236,17 @@ export function createEmergencyEvent(input: {
   motionPattern: MotionPattern | null;
   journeyId: string | null;
   confirmed: boolean | null;
+  source?: EventSource;
 }): EmergencyEvent {
+  const derivedSource: EventSource =
+    input.source ??
+    (!input.device.simulationMode
+      ? input.device.transport === "ble"
+        ? "esp32_ble"
+        : input.device.transport === "serial"
+          ? "esp32_serial"
+          : "phone"
+      : "phone");
   const notification = simulateContactDelivery(
     input.responseAction === "notify_contacts" ? input.enabledContacts : 0,
   );
@@ -259,7 +270,7 @@ export function createEmergencyEvent(input: {
     accuracy: input.location.accuracy,
     locationAvailable: input.location.available,
     enabledContactCount: input.enabledContacts,
-    source: "phone",
+    source: derivedSource,
     deviceStatus: { ...input.device },
     notificationStatus: withheld.status,
     notificationSummary: withheld.summary,

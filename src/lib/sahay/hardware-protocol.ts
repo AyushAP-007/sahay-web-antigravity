@@ -353,6 +353,16 @@ export class HardwareEventDeduplicator {
     this.lastSeq = 0;
     this.seenSosKeys.clear();
   }
+
+  /**
+   * Resets per-connection packet sequence state across BLE/Serial reconnects so
+   * initial sync frames from the firmware are delivered to the SOS lifecycle tracker.
+   */
+  resetStream(): void {
+    this.currentBoot = null;
+    this.lastSeq = 0;
+    this.seenSosKeys.clear();
+  }
 }
 
 export function buildAppLocationPayload(

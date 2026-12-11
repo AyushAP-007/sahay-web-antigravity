@@ -38,7 +38,7 @@ export type EventType =
   | "JOURNEY_DEVIATION"
   | "JOURNEY_TIMEOUT"
   | "CHECKIN_TIMEOUT";
-export type EventSource = "phone" | "simulated_locket";
+export type EventSource = "phone" | "simulated_locket" | "esp32_ble" | "esp32_serial";
 export type ResponseAction =
   | "observe"
   | "request_checkin"
@@ -56,7 +56,8 @@ export interface SensorSnapshot {
   accelMagnitude: number;
   orientation: "upright" | "tilted" | "inverted";
   sampledAt: string;
-  simulated: true;
+  simulated: boolean;
+  source?: "simulated" | "esp32_ble" | "esp32_serial";
 }
 
 export interface DeviceStatus {
@@ -68,7 +69,8 @@ export interface DeviceStatus {
   communicationStatus: "online" | "offline";
   lastSeen: string | null;
   firmwareVersion: string;
-  simulationMode: true;
+  simulationMode: boolean;
+  transport?: "none" | "ble" | "serial";
   sensor: SensorSnapshot;
 }
 
@@ -84,10 +86,12 @@ export interface PhoneLocation {
 
 export type RiskSignalSource =
   | "simulated_motion"
+  | "hardware_motion"
   | "browser_gps"
   | "journey"
   | "clock"
   | "simulated_device"
+  | "hardware_device"
   | "user";
 
 export interface RiskFactor {
@@ -188,6 +192,11 @@ export interface PendingCheckIn {
   createdAt: string;
   expiresAt: string;
   journeyId: string | null;
+  hardwareSos?: {
+    boot: number;
+    id: number;
+    source: string;
+  } | null;
 }
 
 export interface AppSettings {

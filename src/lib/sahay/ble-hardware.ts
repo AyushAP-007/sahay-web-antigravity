@@ -127,7 +127,7 @@ export class Esp32BleAdapter {
     this.manualDisconnect = false;
     this.handlers = handlers;
     this.frameDecoder.reset();
-    this.dedup.reset();
+    this.dedup.resetStream();
     this.utf8Decoder = new TextDecoder("utf-8");
 
     try {
@@ -260,7 +260,7 @@ export class Esp32BleAdapter {
     this.rxChar = null;
     this.device = null;
     this.frameDecoder.reset();
-    this.dedup.reset();
+    this.dedup.resetStream();
     this.locationSeq = 0;
   }
 

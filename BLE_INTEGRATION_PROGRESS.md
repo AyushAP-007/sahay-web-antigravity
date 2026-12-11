@@ -60,5 +60,11 @@ Bidirectional Bluetooth Low Energy (BLE) integration between the existing SAHAY 
 - **Original Firmware Preserved**: `C:\Users\ayush\Downloads\Sahay_Motion_Firmware_BLE\Sahay_Motion_Firmware_BLE.ino` was left untouched because it already implements non-blocking BLE RX queuing, TX notification subscription checks, paced 12 ms TX fragmentation, App GPS override (`APP_GPS_MAX_AGE_MS = 30000`), GPIO4 double-press cancel, `sos_ack`, and `sos_cancel`.
 - **Browser Runtime Hardware Scope**: Physical end-to-end Web Bluetooth pairing with `SAHAY-F005` requires an interactive Chrome/Edge browser gesture (`navigator.bluetooth.requestDevice`) and the powered ESP32 nearby; all BLE protocol framing, deduplication, GPS validation, command serialization, TypeScript types, lint, and Vite production/dev build were verified locally.
 
+### Post-Review Targeted Repair Checkpoints
+- **Firmware Header Comments (`Sahay_Motion_Firmware_BLE.ino`)**: COMPLETED — corrected outdated header lines claiming BLE is not used while preserving all firmware logic.
+- **SOS Authority & Lifecycle Tracker (`hardware-sos.ts`, `context.tsx`, `ble-hardware.ts`, `hardware-protocol.ts`)**: COMPLETED — `HardwareSosTracker` tracks `(boot, id)` across BLE reconnects, skips independent app auto-expiry on `PendingCheckIn.hardwareSos`, prevents duplicate events on `"I need help"` + subsequent firmware `"confirmed"`, and sends `sos_cancel` on `"I am okay"` for pending/confirmed SOS with `command_result` response handling.
+- **Hardware vs Simulation Source Distinction (`models.ts`, `safety.ts`, `services.ts`, `storage.ts`, `event.$id.tsx`, `device.tsx`)**: COMPLETED — real ESP32 telemetry & events distinguished from simulated mode without altering Risk Engine scores/thresholds.
+- **Focused Regression Tests & Verification (`ble-hardware.test.ts`)**: COMPLETED — 12/12 BLE & SOS lifecycle tests passed; 131/131 total TS tests passed (`0` failed, `0` skipped); `typecheck`, `lint`, and `build:dev` exited `0`.
+
 ## Exact Next Task
-Pair physically in Chrome/Edge on `http://localhost:8080/device` (`Connect ESP32 (BLE)` -> select `SAHAY-F005`) to run live end-to-end verification against the powered ESP32 hardware.
+Compile/upload `C:\Users\ayush\Downloads\Sahay_Motion_Firmware_BLE\Sahay_Motion_Firmware_BLE.ino` in Arduino IDE (since `arduino-cli` is not installed here), then test live physical BLE pairing (`SAHAY-F005`) and SOS sync at `http://localhost:8080/device`.

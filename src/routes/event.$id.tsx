@@ -78,14 +78,29 @@ function EventScreen() {
         <Badge tone={riskTone(event.riskLevel)}>
           {event.riskLevel} · score {event.riskScore}
         </Badge>
-        <Badge tone="warning">Simulation · not an emergency call</Badge>
+        <Badge tone="warning">
+          {event.deviceStatus.simulationMode
+            ? "Simulation · not an emergency call"
+            : "Hardware event · local prototype (SMS/calls disabled)"}
+        </Badge>
       </Panel>
 
       <Panel className="gap-2">
         <SectionTitle title="Event record" />
         <Detail label="Event ID" value={event.id} />
         <Detail label="Event type" value={event.type} />
-        <Detail label="Source" value={event.source === "phone" ? "Phone GPS" : "Simulated locket"} />
+        <Detail
+          label="Source"
+          value={
+            event.source === "esp32_ble"
+              ? "ESP32 locket (BLE)"
+              : event.source === "esp32_serial"
+                ? "ESP32 locket (USB Serial)"
+                : event.source === "phone"
+                  ? "Phone GPS"
+                  : "Simulated locket"
+          }
+        />
         <Detail
           label="Enabled contacts"
           value={String(event.enabledContactCount)}
